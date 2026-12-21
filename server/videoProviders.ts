@@ -162,17 +162,24 @@ async function generateMockKenBurnsClip(params: {
   const dur = Math.max(2, Math.min(15, params.durationSec || 5));
   const frames = Math.round(dur * fps);
 
-  // Subtle camera motion pattern by shot type
-  const shot = (params.cameraShot || 'medium shot').toLowerCase();
+  // Subtle camera motion pattern by shot / camera move (always zoomed >=1.0 so no blank edges show)
+  const shot = (params.cameraShot || 'medium shot').toLowerCase().replace(/-/g, '_');
   let zExpr = `min(zoom+0.0012,1.18)`;
   let xExpr = `iw/2-(iw/zoom/2)`;
   let yExpr = `ih/2-(ih/zoom/2)`;
-  if (shot.includes('wide')) {
-    zExpr = `if(lte(zoom,1.0),1.16,max(1.0,zoom-0.0011))`;
-  } else if (shot.includes('tracking')) {
+  if (shot === 'static') {
+    zExpr = `1.0`;
+    xExpr = `0`;
+    yExpr = `0`;
+  } else if (shot.includes('pan_left')) {
+    zExpr = `1.14`;
+    xExpr = `(iw-iw/zoom)*(1-on/${Math.max(1, frames)})`;
+  } else if (shot.includes('pan_right') || shot.includes('tracking')) {
     zExpr = `1.14`;
     xExpr = `(iw-iw/zoom)*on/${Math.max(1, frames)}`;
-  } else if (shot.includes('close')) {
+  } else if (shot.includes('wide') || shot.includes('zoom_out')) {
+    zExpr = `if(lte(zoom,1.0),1.16,max(1.0,zoom-0.0011))`;
+  } else if (shot.includes('close') || shot.includes('zoom_in')) {
     zExpr = `min(zoom+0.0016,1.22)`;
   }
 
@@ -600,10 +607,13 @@ export async function assembleAiVideoProject(params: {
     const primaryColour = hexToAssColor(cfg?.textColor, '&H00FFFFFF');
     const marginV = cfg?.position === 'center' ? 10 : params.aspectRatio === '9:16' ? 58 : 36;
 
-    // Escape FFmpeg subtitles filter path safely
+    // Escape FFmpeg subtitles filter path safely; pick Noto Sans Tamil if captions contain Tamil script
+    const srtContent = fs.readFileSync(srtPath, 'utf-8');
+    const hasTamil = /[\u0B80-\u0BFF]/.test(srtContent);
+    const fontName = hasTamil ? 'Noto Sans Tamil' : 'DM Sans';
     const escapedSrt = srtPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
     filterParts.push(
-      `${currentOutputLabel}subtitles='${escapedSrt}':force_style='FontName=DM Sans,FontSize=${fontSize},Alignment=${align},PrimaryColour=${primaryColour},OutlineColour=&H00141416,BorderStyle=3,Outline=2,MarginV=${marginV}'[vsub]`,
+      `${currentOutputLabel}subtitles='${escapedSrt}':force_style='FontName=${fontName},FontSize=${fontSize},Alignment=${align},PrimaryColour=${primaryColour},OutlineColour=&H00141416,BorderStyle=3,Outline=2,MarginV=${marginV}'[vsub]`,
     );
     finalVideoLabel = '[vsub]';
   }

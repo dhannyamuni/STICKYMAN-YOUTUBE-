@@ -19,6 +19,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -68,6 +69,7 @@ interface StageAndTimelineProps {
   sfxAssets: LocalAudioAsset[];
   availableVoices: Array<{ id: string; label: string; locale: string }>;
   synthesizingSceneId: string | null;
+  regeneratingSceneId: string | null;
   generatingClipSceneId: string | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -82,6 +84,7 @@ interface StageAndTimelineProps {
   onAddScene: () => void;
   onDuplicateScene: (sceneId: string) => void;
   onSplitScene: (sceneId: string) => void;
+  onRegenerateScene: (sceneId: string) => void;
   onRegenerateSceneVoice: (sceneId: string) => void;
   onGenerateSceneClip: (sceneId: string) => void;
   onDeleteScene: (sceneId: string) => void;
@@ -100,6 +103,7 @@ export function StageAndTimeline({
   sfxAssets,
   availableVoices,
   synthesizingSceneId,
+  regeneratingSceneId,
   generatingClipSceneId,
   canUndo,
   canRedo,
@@ -114,6 +118,7 @@ export function StageAndTimeline({
   onAddScene,
   onDuplicateScene,
   onSplitScene,
+  onRegenerateScene,
   onRegenerateSceneVoice,
   onGenerateSceneClip,
   onDeleteScene,
@@ -662,6 +667,16 @@ export function StageAndTimeline({
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onRegenerateScene(selectedScene.id)}
+                disabled={regeneratingSceneId === selectedScene.id}
+                title="Rewrite only this scene using the selected AI model"
+                className="px-2 py-1 mr-1 flex items-center gap-1 rounded bg-[#14171C] hover:bg-[#1C2027] border border-[#E5A00D]/40 text-[11px] font-medium text-[#F2B632] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3 h-3 text-[#E5A00D]" />
+                {regeneratingSceneId === selectedScene.id ? 'Rewriting...' : 'Regenerate This Scene Only'}
+              </button>
               <button
                 type="button"
                 onClick={() => onRegenerateSceneVoice(selectedScene.id)}

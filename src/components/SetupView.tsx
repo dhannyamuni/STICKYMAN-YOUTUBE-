@@ -1,16 +1,38 @@
 import { useState } from 'react';
 import { Check, Copy, RefreshCw } from 'lucide-react';
 import type { DoctorReport } from '../shared/types.ts';
+import type { LlmDiscoveryResponse, RouterSettings } from '../lib/llm/types.ts';
+import { ModelOptimizerDrawer } from './ModelOptimizerDrawer.tsx';
 
 interface SetupViewProps {
   doctor: DoctorReport | null;
   isLoading: boolean;
   onRefresh: () => void;
+  routerSettings: RouterSettings;
+  llmDiscovery: LlmDiscoveryResponse | null;
+  llmDiscovering: boolean;
+  promptPreviewText: string;
+  targetDurationSec: number;
+  onChangeRouterSettings: (next: RouterSettings) => void;
+  onRefreshLlmDiscovery: (baseUrl?: string, useCloud?: boolean) => void;
+  onClearStoryboardCache: () => void;
 }
 
 type OsKey = 'macOS' | 'linux' | 'windows';
 
-export function SetupView({ doctor, isLoading, onRefresh }: SetupViewProps) {
+export function SetupView({
+  doctor,
+  isLoading,
+  onRefresh,
+  routerSettings,
+  llmDiscovery,
+  llmDiscovering,
+  promptPreviewText,
+  targetDurationSec,
+  onChangeRouterSettings,
+  onRefreshLlmDiscovery,
+  onClearStoryboardCache,
+}: SetupViewProps) {
   const [os, setOs] = useState<OsKey>('macOS');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -121,18 +143,32 @@ export function SetupView({ doctor, isLoading, onRefresh }: SetupViewProps) {
         })}
       </div>
 
-      {/* Configuration summary */}
+      {/* Embedded AI Model Router & Optimizer */}
+      <ModelOptimizerDrawer
+        open
+        embedded
+        settings={routerSettings}
+        discovery={llmDiscovery}
+        discovering={llmDiscovering}
+        promptPreviewText={promptPreviewText}
+        targetDurationSec={targetDurationSec}
+        onChange={onChangeRouterSettings}
+        onRefreshDiscovery={onRefreshLlmDiscovery}
+        onClearCache={onClearStoryboardCache}
+      />
+
+      {/* Quick Checklist */}
       <div className="bg-[#14171C] border border-[#262B34] rounded-md p-5 space-y-3">
-        <h2 className="text-sm font-semibold text-[#ECEFF4]">Storyboard LLM Configuration</h2>
+        <h2 className="text-sm font-semibold text-[#ECEFF4]">Environment Keys &amp; Local Folders</h2>
         <p className="text-xs text-[#949DA9] leading-relaxed">
-          Storyboard generation uses <strong className="text-[#E5A00D] font-mono">Ollama (local only)</strong> at{' '}
-          <code className="font-mono text-[#ECEFF4]">
-            {doctor?.ollamaBaseUrl || 'http://127.0.0.1:11434'}
-          </code>{' '}
-          with zero cloud LLM providers. Set <code className="font-mono text-[#ECEFF4]">OLLAMA_BASE_URL</code> or{' '}
-          <code className="font-mono text-[#ECEFF4]">OLLAMA_MODEL</code> inside{' '}
-          <code className="font-mono text-[#ECEFF4]">.env.local</code> to customize your local model, or pick any
-          installed model directly inside the Script panel.
+          Configure <code className="font-mono text-[#ECEFF4]">OLLAMA_BASE_URL</code>, optional{' '}
+          <code className="font-mono text-[#ECEFF4]">OLLAMA_API_KEY</code>, and optional{' '}
+          <code className="font-mono text-[#ECEFF4]">GEMINI_API_KEY</code> in{' '}
+          <code className="font-mono text-[#ECEFF4]">.env.local</code> or Settings &gt; Secrets. Active Gemini models
+          like <code className="font-mono text-[#ECEFF4]">gemini-4-neon</code> and{' '}
+          <code className="font-mono text-[#ECEFF4]">gemini-4-carbon</code> require a billing-enabled key;{' '}
+          <code className="font-mono text-[#ECEFF4]">gemini-3.5-flash-lite</code>,{' '}
+          <code className="font-mono text-[#ECEFF4]">gemini-4-hydrogen</code>, and local Ollama work out of the box.
         </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 text-xs">
           <div className="p-3 bg-[#0E1013] border border-[#262B34] rounded-md">

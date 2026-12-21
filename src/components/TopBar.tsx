@@ -3,8 +3,10 @@ export type StudioTab = 'studio' | 'characters' | 'renders' | 'setup';
 interface TopBarProps {
   activeTab: StudioTab;
   castCount: number;
+  activeModelLabel: string;
   onTabChange: (tab: StudioTab) => void;
   onOpenCharacters: () => void;
+  onOpenModelRouter: () => void;
   onPrimaryRender: () => void;
   isRendering: boolean;
 }
@@ -12,8 +14,10 @@ interface TopBarProps {
 export function TopBar({
   activeTab,
   castCount,
+  activeModelLabel,
   onTabChange,
   onOpenCharacters,
+  onOpenModelRouter,
   onPrimaryRender,
   isRendering,
 }: TopBarProps) {
@@ -54,7 +58,15 @@ export function TopBar({
         })}
       </nav>
 
-      <div className="flex items-center gap-2.5 shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenModelRouter}
+          title="Configure Ollama & Gemini AI Model Router"
+          className="px-3 py-1.5 text-xs font-mono text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] hover:border-[#E5A00D]/60 rounded-md transition-colors whitespace-nowrap cursor-pointer max-w-[190px] truncate"
+        >
+          AI: {activeModelLabel}
+        </button>
         <button
           type="button"
           onClick={onOpenCharacters}

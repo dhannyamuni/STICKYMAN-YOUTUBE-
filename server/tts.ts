@@ -120,17 +120,17 @@ async function synthesizeViaNodeEdgeTts(params: {
   outMp3?: string;
 }): Promise<{ audioBuf: Buffer; wordTimings: WordTiming[]; durationSec: number }> {
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       return await synthesizeViaNodeEdgeTtsOnce(params);
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = /429|timeout|timed out|ECONNRESET|closed before turn\.end/i.test(msg);
-      if (!isTransient || attempt === 2) {
+      const isTransient = /429|timeout|timed out|ECONNRESET|closed before turn\.end|NoAudioReceived|empty audio/i.test(msg);
+      if (!isTransient || attempt === 3) {
         throw err;
       }
-      await sleep(750 * (attempt + 1));
+      await sleep(1100 * (attempt + 1) + Math.floor(Math.random() * 250));
     }
   }
   throw lastErr;
@@ -290,6 +290,29 @@ export async function synthesizeScenesWithEdgeTts(params: {
   for (let i = 0; i < params.scenes.length; i++) {
     const scene = params.scenes[i];
     const text = scene.narration.trim();
+
+    // Bypass TTS when a custom uploaded audio file (.mp3 / .wav) is already attached
+    if (
+      scene.audioFilename &&
+      /^custom_/i.test(scene.audioFilename) &&
+      fs.existsSync(path.join(TEMP_TTS_DIR, scene.audioFilename))
+    ) {
+      const customPath = path.join(TEMP_TTS_DIR, scene.audioFilename);
+      const probedCustom = await probeAudioDuration(customPath);
+      const customDur = Number(Math.max(0.5, probedCustom ?? scene.durationSec).toFixed(2));
+      results.push({
+        sceneId: scene.id,
+        audioUrl: scene.audioUrl || `/api/tts/audio/${encodeURIComponent(scene.audioFilename)}`,
+        audioFilename: scene.audioFilename,
+        durationSec: customDur,
+        wordTimings:
+          scene.wordTimings && scene.wordTimings.length > 0
+            ? scene.wordTimings
+            : estimateWordTimings(text || scene.headlineOverlay || 'Custom audio', customDur),
+      });
+      continue;
+    }
+
     if (!text) continue;
 
     // Support Village Cast speakerId -> character's assigned Edge TTS voice
@@ -314,6 +337,10 @@ export async function synthesizeScenesWithEdgeTts(params: {
 
     const filename = sanitizeFilename(`tts_${Date.now()}_${i + 1}_${scene.id.slice(-6)}.mp3`);
     const outMp3 = path.join(TEMP_TTS_DIR, filename);
+
+    if (i > 0) {
+      await sleep(350);
+    }
 
     let wordTimings: WordTiming[] = [];
     let rawDurationSec = 0;

@@ -1,78 +1,22 @@
 import type {
   AspectRatio,
-  CameraMove,
   Scene,
-  SceneProp,
-  SceneTransition,
-  StickmanExpression,
-  StickmanPose,
-  VillageCameraShot,
   VillageCharacter,
-  VillageSettingId,
 } from '../src/shared/types.ts';
-import { estimateWordTimings } from '../src/shared/subtitles.ts';
-import { getOllamaConfig } from './doctor.ts';
 import { getCharacterLibrary } from './characters.ts';
-
-const VALID_OLLAMA_MODEL_RE = /^[a-zA-Z0-9._:/-]{1,80}$/;
-const VALID_SETTINGS = new Set<VillageSettingId>([
-  'coastal_alley',
-  'fountain_square',
-  'seaside_cliff_road',
-  'harbour',
-  'cottage_gate',
-  'sunset_cliff',
-]);
-const VALID_VILLAGE_CAMERAS = new Set<VillageCameraShot>([
-  'wide_establishing',
-  'medium_tracking',
-  'closeup_prop',
-  'sunset_pan',
-]);
-
-const VALID_POSES = new Set<StickmanPose>([
-  'idle',
-  'happy',
-  'thinking',
-  'shocked',
-  'pointing',
-  'running',
-  'explaining',
-  'celebrating',
-]);
-
-const VALID_EXPRESSIONS = new Set<StickmanExpression>([
-  'neutral',
-  'happy',
-  'surprised',
-  'focused',
-  'concerned',
-]);
-
-const VALID_PROPS = new Set<SceneProp>([
-  'none',
-  'lightbulb',
-  'chart',
-  'laptop',
-  'clock',
-  'book',
-  'rocket',
-  'speech-bubble',
-  'gear',
-  'coin-stack',
-]);
-
-const VALID_CAMERAS = new Set<CameraMove>([
-  'static',
-  'zoom-in',
-  'zoom-out',
-  'pan-left',
-  'pan-right',
-  'shake',
-]);
-
-const VALID_SFX = new Set(['none', 'whoosh', 'pop', 'chime', 'typing']);
-const VALID_TRANSITIONS = new Set<SceneTransition>(['cut', 'fade', 'slide-left', 'slide-up', 'ink-wipe']);
+import {
+  buildJsonRepairPrompt,
+  estimateTokensAndCost,
+  extractJsonObject,
+  normalizeSingleScene,
+  normalizeStoryboardObject,
+  parseScriptOffline,
+  SINGLE_SCENE_JSON_SCHEMA,
+  STORYBOARD_JSON_SCHEMA,
+  validateStoryboardShape,
+} from '../src/lib/llm/index.ts';
+import type { LlmProviderId, RouterSettings } from '../src/lib/llm/types.ts';
+import { resolveTaskModel, runWithFallback, sanitizeRouterSettings } from './llm/router.ts';
 
 function buildSystemPrompt(
   aspectRatio: AspectRatio,
@@ -121,137 +65,36 @@ Allowed transition values: cut, fade, slide-left, slide-up, ink-wipe
 Allowed sfxCue values: none, whoosh, pop, chime, typing`;
 }
 
-function extractJsonObject(raw: string): unknown {
-  const trimmed = raw.trim();
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(trimmed.slice(start, end + 1));
-    }
-    throw new Error('Model response did not contain valid JSON.');
-  }
-}
-
-function normalizeScenes(
-  parsed: unknown,
-  targetDurationSec: number,
+function buildSingleSceneSystemPrompt(
+  aspectRatio: AspectRatio,
   activeCast: VillageCharacter[],
-): { title?: string; scenes: Scene[] } {
-  const obj = (parsed && typeof parsed === 'object' ? parsed : {}) as {
-    title?: unknown;
-    scenes?: unknown;
-  };
-
-  if (!Array.isArray(obj.scenes) || obj.scenes.length === 0) {
-    throw new Error('Storyboard response did not include any scenes.');
-  }
-
-  const validCastSet = new Set(activeCast.map((c) => c.id));
-  const rawScenes = obj.scenes as unknown[];
-  const sceneCount = Math.max(1, rawScenes.length);
-  const stamp = Date.now();
-  const settingOrder: VillageSettingId[] = [
-    'coastal_alley',
-    'fountain_square',
-    'seaside_cliff_road',
-    'harbour',
-    'cottage_gate',
-    'sunset_cliff',
-  ];
-
-  const scenes: Scene[] = rawScenes.slice(0, 24).map((rawItem, idx) => {
-    const item = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<string, unknown>;
-    const dlg = (item.dialogue && typeof item.dialogue === 'object' ? item.dialogue : {}) as Record<string, unknown>;
-    const dlgLine = typeof dlg.line === 'string' && dlg.line.trim() ? dlg.line.trim() : '';
-    const narration =
-      typeof item.narration === 'string' && item.narration.trim()
-        ? item.narration.trim()
-        : dlgLine || `Scene ${idx + 1} narration.`;
-    const durationRaw = Number(item.durationSec);
-    const durationSec = Number.isFinite(durationRaw)
-      ? Number(Math.max(2.5, Math.min(18, durationRaw)).toFixed(1))
-      : Number(Math.max(3, Math.min(10, targetDurationSec / sceneCount)).toFixed(1));
-    const headlineOverlay =
-      typeof item.headlineOverlay === 'string' && item.headlineOverlay.trim()
-        ? item.headlineOverlay.trim().slice(0, 48)
-        : narration.split(/\s+/).slice(0, 4).join(' ').replace(/[.,!?;:]+$/, '');
-    const poseRaw = String(item.pose || 'explaining') as StickmanPose;
-    const exprRaw = String(item.expression || 'neutral') as StickmanExpression;
-    const propRaw = String(item.prop || 'none') as SceneProp;
-    const camRaw = String(item.camera || 'static') as CameraMove;
-    const transRaw = String(item.transition || (idx === 0 ? 'cut' : 'fade')) as SceneTransition;
-    const sfxRaw = String(item.sfxCue || 'none');
-
-    const rawCast = Array.isArray(item.characters)
-      ? item.characters.map((v) => String(v)).filter((id) => validCastSet.has(id))
-      : [];
-    const castIds =
-      rawCast.length > 0
-        ? Array.from(new Set(rawCast)).slice(0, 4)
-        : activeCast.length > 0
-          ? [activeCast[idx % activeCast.length].id]
-          : ['messenger'];
-
-    const rawSpeaker = typeof dlg.speakerId === 'string' ? dlg.speakerId.trim() : '';
-    const speakerId =
-      rawSpeaker === 'narrator' || validCastSet.has(rawSpeaker)
-        ? rawSpeaker
-        : castIds[0] || 'narrator';
-
-    const settingRaw = String(item.setting || '') as VillageSettingId;
-    const setting: VillageSettingId = VALID_SETTINGS.has(settingRaw)
-      ? settingRaw
-      : settingOrder[idx % settingOrder.length];
-
-    const vCamRaw = String(item.camera || item.cameraShot || '') as VillageCameraShot;
-    const villageCamera: VillageCameraShot = VALID_VILLAGE_CAMERAS.has(vCamRaw)
-      ? vCamRaw
-      : idx === rawScenes.length - 1
-        ? 'sunset_pan'
-        : idx === 0
-          ? 'wide_establishing'
-          : 'medium_tracking';
-
-    const visualPrompt =
-      typeof item.visual_prompt === 'string' && item.visual_prompt.trim()
-        ? item.visual_prompt.trim().slice(0, 320)
-        : typeof item.visualPrompt === 'string' && item.visualPrompt.trim()
-          ? item.visualPrompt.trim().slice(0, 320)
-          : narration;
-    const sfxPrompt =
-      typeof item.sfx === 'string' && item.sfx.trim()
-        ? item.sfx.trim().slice(0, 180)
-        : typeof item.sfxPrompt === 'string' && item.sfxPrompt.trim()
-          ? item.sfxPrompt.trim().slice(0, 180)
-          : 'footsteps on cobblestone, warm breeze, distant birds';
-
-    return {
-      id: `scene-${stamp}-${idx + 1}`,
-      narration,
-      headlineOverlay,
-      durationSec,
-      pose: VALID_POSES.has(poseRaw) ? poseRaw : 'explaining',
-      expression: VALID_EXPRESSIONS.has(exprRaw) ? exprRaw : 'neutral',
-      prop: VALID_PROPS.has(propRaw) ? propRaw : 'none',
-      camera: VALID_CAMERAS.has(camRaw) ? camRaw : 'zoom-in',
-      castIds,
-      speakerId,
-      setting,
-      villageCamera,
-      cameraShot: villageCamera.replace(/_/g, ' '),
-      transition: VALID_TRANSITIONS.has(transRaw) ? transRaw : 'fade',
-      sfxCue: VALID_SFX.has(sfxRaw) ? sfxRaw : 'none',
-      visualPrompt,
-      sfxPrompt,
-      wordTimings: estimateWordTimings(narration, durationSec),
-    };
-  });
-
-  const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 80) : undefined;
-  return { title, scenes };
+): string {
+  const castBlock =
+    activeCast.length > 0
+      ? `\nAvailable story cast (use exact IDs in "characters" and "dialogue.speakerId"):\n${activeCast
+          .map((c) => `- ${c.id}: ${c.name} — ${c.description}`)
+          .join('\n')}\n`
+      : '';
+  return `You are a storyboard director rewriting ONE scene for a ${aspectRatio} Studio Ghibli-inspired coastal Mediterranean village stickman video.
+Keep continuity with surrounding scenes and make the line vivid, concise (8-22 words), and easy to animate.
+${castBlock}
+Return STRICT JSON for ONE scene object (no markdown fences, no commentary):
+{
+  "narration": "1 concise spoken line (8-22 words).",
+  "headlineOverlay": "2-4 word visual title",
+  "durationSec": 5.0,
+  "characters": ["messenger"],
+  "dialogue": { "speakerId": "messenger", "line": "Character line here." },
+  "setting": "coastal_alley",
+  "camera": "medium_tracking",
+  "pose": "explaining",
+  "expression": "happy",
+  "prop": "speech-bubble",
+  "transition": "fade",
+  "sfxCue": "whoosh",
+  "visual_prompt": "Action, pose, expression, and coastal village detail.",
+  "sfx": "footsteps on cobblestone, ocean breeze"
+}`;
 }
 
 export async function generateStoryboard(params: {
@@ -261,58 +104,251 @@ export async function generateStoryboard(params: {
   targetDurationSec: number;
   ollamaModel?: string;
   selectedCastIds?: string[];
-}): Promise<{ provider: 'ollama'; model: string; title?: string; scenes: Scene[] }> {
+  routerSettings?: Partial<RouterSettings>;
+}): Promise<{
+  provider: LlmProviderId;
+  model: string;
+  usedFallback: boolean;
+  fallbackReason?: string;
+  repairedJson?: boolean;
+  latencyMs: number;
+  estimatedTokens: ReturnType<typeof estimateTokensAndCost>;
+  title?: string;
+  scenes: Scene[];
+}> {
+  if (!params.topic.trim() && !params.script.trim()) {
+    throw new Error('Enter a topic or paste a script before generating a storyboard.');
+  }
+
   const library = getCharacterLibrary().characters;
   const activeCast =
     Array.isArray(params.selectedCastIds) && params.selectedCastIds.length > 0
       ? library.filter((c) => params.selectedCastIds!.includes(c.id))
       : library.slice(0, 4);
 
+  const settings = sanitizeRouterSettings(params.routerSettings);
+  if (params.ollamaModel && params.ollamaModel.trim() && !params.routerSettings) {
+    settings.mode = 'ollama';
+    settings.routingMode = 'single';
+    settings.singleModel = { provider: 'ollama', model: params.ollamaModel.trim() };
+  }
+
+  const primaryResolved = resolveTaskModel(settings, 'storyboard');
+  const promptText = `${params.topic}\n${params.script}`;
+  const estimatedTokens = estimateTokensAndCost(
+    promptText,
+    primaryResolved.provider,
+    primaryResolved.model,
+    params.targetDurationSec,
+  );
+
+  // Explicit Offline Rule-Based mode
+  if (settings.mode === 'offline') {
+    const startTs = Date.now();
+    const offline = parseScriptOffline({
+      topic: params.topic,
+      script: params.script,
+      targetDurationSec: params.targetDurationSec,
+      activeCast,
+    });
+    return {
+      provider: 'offline',
+      model: 'rule-based-parser',
+      usedFallback: false,
+      latencyMs: Date.now() - startTs,
+      estimatedTokens,
+      ...offline,
+    };
+  }
+
   const systemPrompt = buildSystemPrompt(params.aspectRatio, params.targetDurationSec, activeCast);
   const userPrompt = params.script.trim()
     ? `Topic: ${params.topic || 'Coastal Village Story'}\n\nScript to convert into scenes:\n${params.script.trim()}`
     : `Topic: ${params.topic.trim()}`;
 
-  if (!params.topic.trim() && !params.script.trim()) {
-    throw new Error('Enter a topic or paste a script before generating a storyboard.');
-  }
+  // Use 'storyboard' task model for structured JSON output (or 'script' when script is absent and per-task is on)
+  const taskKey = !params.script.trim() && settings.routingMode === 'per-task' ? 'script' : 'storyboard';
 
-  // Strictly local Ollama only — NO cloud LLM providers.
-  const { baseUrl, model: envModel } = getOllamaConfig();
-  const requestedModel = (params.ollamaModel || '').trim();
-  const model =
-    requestedModel && VALID_OLLAMA_MODEL_RE.test(requestedModel) ? requestedModel : envModel;
-
-  let resp: Response;
+  const overallStart = Date.now();
   try {
-    resp = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        format: 'json',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+    const call = await runWithFallback({
+      settings,
+      task: taskKey,
+      systemPrompt,
+      userPrompt,
+      jsonMode: true,
+      jsonSchema: STORYBOARD_JSON_SCHEMA,
     });
-  } catch {
-    throw new Error(
-      `Local Ollama is not reachable at ${baseUrl}. Start Ollama ("ollama serve") and pull "${model}", or use "Split Script Manually" below.`,
-    );
+
+    let repairedJson = false;
+    let parsed: unknown;
+    let validationError = '';
+
+    try {
+      parsed = extractJsonObject(call.text);
+      const check = validateStoryboardShape(parsed);
+      if (!check.ok) validationError = check.error;
+    } catch (err) {
+      validationError = err instanceof Error ? err.message : 'Invalid JSON syntax.';
+    }
+
+    // One compact repair pass using the fast JSON storyboard model if parsing/validation failed
+    if (validationError) {
+      try {
+        const repairCall = await runWithFallback({
+          settings,
+          task: 'storyboard',
+          systemPrompt: 'You are a strict JSON repair tool. Return only valid JSON.',
+          userPrompt: buildJsonRepairPrompt(call.text, validationError),
+          jsonMode: true,
+          jsonSchema: STORYBOARD_JSON_SCHEMA,
+        });
+        parsed = extractJsonObject(repairCall.text);
+        repairedJson = true;
+      } catch (repairErr) {
+        const msg = repairErr instanceof Error ? repairErr.message : validationError;
+        throw new Error(`Storyboard JSON validation failed after repair attempt: ${msg}`);
+      }
+    }
+
+    const normalized = normalizeStoryboardObject(parsed, params.targetDurationSec, activeCast);
+    return {
+      provider: call.provider,
+      model: call.model,
+      usedFallback: call.usedFallback,
+      fallbackReason: call.fallbackReason,
+      repairedJson,
+      latencyMs: Date.now() - overallStart,
+      estimatedTokens: estimateTokensAndCost(
+        promptText,
+        call.provider,
+        call.model,
+        params.targetDurationSec,
+      ),
+      ...normalized,
+    };
+  } catch (err) {
+    if (settings.autoFallbackToOffline) {
+      const offline = parseScriptOffline({
+        topic: params.topic,
+        script: params.script,
+        targetDurationSec: params.targetDurationSec,
+        activeCast,
+      });
+      return {
+        provider: 'offline',
+        model: 'rule-based-parser',
+        usedFallback: true,
+        fallbackReason: err instanceof Error ? err.message : 'All AI models unavailable.',
+        latencyMs: Date.now() - overallStart,
+        estimatedTokens,
+        ...offline,
+      };
+    }
+    throw err;
+  }
+}
+
+export async function regenerateSingleScene(params: {
+  topic: string;
+  aspectRatio: AspectRatio;
+  targetScene: Scene;
+  sceneIndex: number;
+  totalScenes: number;
+  prevNarration?: string;
+  nextNarration?: string;
+  instruction?: string;
+  selectedCastIds?: string[];
+  routerSettings?: Partial<RouterSettings>;
+}): Promise<{
+  provider: LlmProviderId;
+  model: string;
+  usedFallback: boolean;
+  fallbackReason?: string;
+  latencyMs: number;
+  scene: Scene;
+}> {
+  const library = getCharacterLibrary().characters;
+  const activeCast =
+    Array.isArray(params.selectedCastIds) && params.selectedCastIds.length > 0
+      ? library.filter((c) => params.selectedCastIds!.includes(c.id))
+      : library.slice(0, 4);
+
+  const settings = sanitizeRouterSettings(params.routerSettings);
+  const startTs = Date.now();
+
+  if (settings.mode === 'offline') {
+    const offline = parseScriptOffline({
+      topic: params.topic,
+      script: params.targetScene.narration,
+      targetDurationSec: params.targetScene.durationSec,
+      activeCast,
+    });
+    const nextScene = {
+      ...offline.scenes[0],
+      id: params.targetScene.id,
+      durationSec: params.targetScene.durationSec,
+    };
+    return {
+      provider: 'offline',
+      model: 'rule-based-parser',
+      usedFallback: false,
+      latencyMs: Date.now() - startTs,
+      scene: nextScene,
+    };
   }
 
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(
-      `Ollama returned HTTP ${resp.status} for model "${model}". Check that the model is pulled ("ollama pull ${model}"). ${errText.slice(0, 160)}`.trim(),
-    );
-  }
+  const systemPrompt = buildSingleSceneSystemPrompt(params.aspectRatio, activeCast);
+  const userPrompt = [
+    `Story topic: ${params.topic || 'Coastal Village Story'}`,
+    `Scene position: ${params.sceneIndex + 1} of ${params.totalScenes}`,
+    params.prevNarration ? `Previous scene narration: "${params.prevNarration}"` : '',
+    `Current scene to rewrite: "${params.targetScene.narration}" (headline: "${params.targetScene.headlineOverlay}")`,
+    params.nextNarration ? `Next scene narration: "${params.nextNarration}"` : '',
+    params.instruction?.trim()
+      ? `Director note: ${params.instruction.trim()}`
+      : 'Make the dialogue livelier and enrich visual continuity with the Village Cast.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-  const data = (await resp.json()) as { message?: { content?: string } };
-  const content = data.message?.content || '';
-  const normalized = normalizeScenes(extractJsonObject(content), params.targetDurationSec, activeCast);
-  return { provider: 'ollama', model, ...normalized };
+  try {
+    const call = await runWithFallback({
+      settings,
+      task: 'visual',
+      systemPrompt,
+      userPrompt,
+      jsonMode: true,
+      jsonSchema: SINGLE_SCENE_JSON_SCHEMA,
+    });
+    const parsed = extractJsonObject(call.text);
+    const scene = normalizeSingleScene(
+      parsed,
+      params.sceneIndex,
+      params.totalScenes,
+      params.targetScene.durationSec * Math.max(1, params.totalScenes),
+      activeCast,
+      params.targetScene.id,
+    );
+    return {
+      provider: call.provider,
+      model: call.model,
+      usedFallback: call.usedFallback,
+      fallbackReason: call.fallbackReason,
+      latencyMs: Date.now() - startTs,
+      scene,
+    };
+  } catch (err) {
+    if (settings.autoFallbackToOffline) {
+      return {
+        provider: 'offline',
+        model: 'rule-based-parser',
+        usedFallback: true,
+        fallbackReason: err instanceof Error ? err.message : 'Model unreachable.',
+        latencyMs: Date.now() - startTs,
+        scene: params.targetScene,
+      };
+    }
+    throw err;
+  }
 }

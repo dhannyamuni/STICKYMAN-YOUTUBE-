@@ -10,11 +10,11 @@ export function estimateWordTimings(narration: string, durationSec: number): Wor
   const usableDuration = Math.max(0.4, durationSec - 0.35);
   const startOffset = 0.15;
 
-  // Weight word durations slightly by character count + punctuation pause
+  // Weight word durations slightly by Unicode letter/digit count + punctuation pause (supports Tamil & non-Latin)
   const weights = words.map((w) => {
-    const cleanLen = Math.max(2, w.replace(/[^a-zA-Z0-9]/g, '').length);
+    const cleanLen = Math.max(2, Array.from(w.replace(/[^\p{L}\p{N}]/gu, '')).length);
     let weight = 0.65 + cleanLen * 0.14;
-    if (/[.!?]$/.test(w)) weight += 0.9;
+    if (/[.!?।]$/.test(w)) weight += 0.9;
     else if (/[,;:]$/.test(w)) weight += 0.45;
     return weight;
   });
@@ -54,19 +54,22 @@ export function buildSubtitleCues(scenes: Scene[], maxWordsPerCue = 7): TimedSub
       continue;
     }
 
+    const sceneEnd = sceneStart + Math.max(0.5, scene.durationSec);
     for (let i = 0; i < timings.length; i += maxWordsPerCue) {
       const slice = timings.slice(i, i + maxWordsPerCue);
-      const startSec = sceneStart + slice[0].startSec;
-      const endSec = sceneStart + slice[slice.length - 1].endSec;
+      const rawStart = Math.max(0, Number(slice[0].startSec) || 0);
+      const rawEnd = Math.max(rawStart + 0.05, Number(slice[slice.length - 1].endSec) || rawStart + 0.25);
+      const startSec = Math.min(Math.max(sceneStart, sceneEnd - 0.1), sceneStart + rawStart);
+      const endSec = Math.min(sceneEnd, Math.max(startSec + 0.1, sceneStart + rawEnd));
       cues.push({
         index: cueIndex++,
-        startSec,
-        endSec: Math.max(startSec + 0.25, endSec),
+        startSec: Number(startSec.toFixed(3)),
+        endSec: Number(endSec.toFixed(3)),
         text: slice.map((t) => t.word).join(' '),
       });
     }
 
-    sceneStart += scene.durationSec;
+    sceneStart = sceneEnd;
   }
 
   return cues;

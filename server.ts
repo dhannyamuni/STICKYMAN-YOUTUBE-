@@ -25,7 +25,8 @@ import {
   upsertCharacter,
 } from './server/characters.ts';
 import { runDoctorChecks } from './server/doctor.ts';
-import { generateStoryboard } from './server/storyboard.ts';
+import { discoverAllModels, pingSelectedModels } from './server/llm/router.ts';
+import { generateStoryboard, regenerateSingleScene } from './server/storyboard.ts';
 import {
   getAvailableEdgeVoices,
   synthesizeScenesWithEdgeTts,
@@ -53,7 +54,26 @@ ensureStudioDirectories();
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
 app.use(express.json({ limit: '35mb' }));
+
+// ── Health check endpoint (for production readiness probes) ──────────────────
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    env: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+    uptimeSec: Math.round(process.uptime()),
+  });
+});
 
 function listAudioBucket(dir: string, bucket: 'bgm' | 'sfx'): LocalAudioAsset[] {
   if (!fs.existsSync(dir)) return [];
@@ -116,7 +136,66 @@ app.get('/api/doctor', async (_req, res) => {
   }
 });
 
-// ── Storyboard generation (Ollama local model ONLY) ──────────────────────────
+// ── AI Model Router (Ollama local/cloud + Google Gemini API) ─────────────────
+app.post('/api/llm/models', async (req, res) => {
+  try {
+    const { ollamaBaseUrl, useOllamaCloud = false } = req.body || {};
+    const report = await discoverAllModels({
+      ollamaBaseUrl: typeof ollamaBaseUrl === 'string' ? ollamaBaseUrl : undefined,
+      useOllamaCloud: Boolean(useOllamaCloud),
+    });
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Model discovery failed.' });
+  }
+});
+
+app.post('/api/llm/ping', async (req, res) => {
+  try {
+    const report = await pingSelectedModels(req.body?.routerSettings);
+    res.json(report);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Health check failed.' });
+  }
+});
+
+app.post('/api/llm/regenerate-scene', async (req, res) => {
+  try {
+    const {
+      topic = '',
+      aspectRatio = '16:9',
+      targetScene,
+      sceneIndex = 0,
+      totalScenes = 1,
+      prevNarration,
+      nextNarration,
+      instruction,
+      selectedCastIds,
+      routerSettings,
+    } = req.body || {};
+    if (!targetScene || typeof targetScene !== 'object') {
+      res.status(400).json({ error: 'Missing targetScene payload.' });
+      return;
+    }
+    const result = await regenerateSingleScene({
+      topic: String(topic),
+      aspectRatio: aspectRatio === '9:16' ? '9:16' : '16:9',
+      targetScene,
+      sceneIndex: Math.max(0, Number(sceneIndex) || 0),
+      totalScenes: Math.max(1, Number(totalScenes) || 1),
+      prevNarration: typeof prevNarration === 'string' ? prevNarration : undefined,
+      nextNarration: typeof nextNarration === 'string' ? nextNarration : undefined,
+      instruction: typeof instruction === 'string' ? instruction : undefined,
+      selectedCastIds: Array.isArray(selectedCastIds) ? selectedCastIds.map(String) : undefined,
+      routerSettings: routerSettings && typeof routerSettings === 'object' ? routerSettings : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Scene regeneration failed.' });
+  }
+});
+
+// ── Storyboard generation (Unified Ollama + Gemini Router) ───────────────────
 app.post('/api/storyboard', async (req, res) => {
   try {
     const {
@@ -126,6 +205,7 @@ app.post('/api/storyboard', async (req, res) => {
       targetDurationSec = 30,
       ollamaModel,
       selectedCastIds,
+      routerSettings,
     } = req.body || {};
     const result = await generateStoryboard({
       topic: String(topic),
@@ -134,6 +214,7 @@ app.post('/api/storyboard', async (req, res) => {
       targetDurationSec: Number(targetDurationSec) || 30,
       ollamaModel: typeof ollamaModel === 'string' ? ollamaModel : undefined,
       selectedCastIds: Array.isArray(selectedCastIds) ? selectedCastIds.map(String) : undefined,
+      routerSettings: routerSettings && typeof routerSettings === 'object' ? routerSettings : undefined,
     });
     res.json(result);
   } catch (err) {
@@ -515,7 +596,31 @@ app.delete('/api/outputs/:filename', (req, res) => {
 
 // ── Vite Dev Middleware / Production Static Serve ────────────────────────────
 async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve(process.cwd(), 'dist'));
+  // Clean JSON 404 for unknown /api routes
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Clean JSON error handler (prevents HTML stack traces in production)
+  app.use((err: Error & { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status = err.type === 'entity.too.large' ? 413 : Number(err.status) || 500;
+    const message =
+      err.type === 'entity.too.large'
+        ? 'Request payload exceeds size limit.'
+        : err.type === 'entity.parse.failed'
+          ? 'Malformed JSON request body.'
+          : status >= 500 && process.env.NODE_ENV === 'production'
+            ? 'Internal server error.'
+            : err.message || 'Server error.';
+    res.status(status).json({ error: message });
+  });
+
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(distDir, 'index.html'));
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
@@ -525,16 +630,36 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      }),
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1h',
+      }),
+    );
     app.get(/^(?!\/api).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Stickman Video Director running at http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Stickman Video Director (${isProd ? 'production' : 'development'}) running at http://localhost:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 8000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

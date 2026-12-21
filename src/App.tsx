@@ -39,6 +39,19 @@ import { CharactersGalleryView } from './components/CharactersGalleryView.tsx';
 import { RendersView } from './components/RendersView.tsx';
 import { SetupView } from './components/SetupView.tsx';
 import { CharacterLibraryDrawer } from './components/CharacterLibraryDrawer.tsx';
+import { ModelOptimizerDrawer } from './components/ModelOptimizerDrawer.tsx';
+import {
+  buildStoryboardCacheKey,
+  clearStoryboardCache,
+  getCachedStoryboard,
+  loadRouterSettings,
+  saveRouterSettings,
+  setCachedStoryboard,
+} from './lib/llm/storage.ts';
+import type {
+  LlmDiscoveryResponse,
+  RouterSettings,
+} from './lib/llm/types.ts';
 
 const STORAGE_KEY = 'stickman_video_director_project_v1';
 
@@ -118,6 +131,12 @@ export default function App() {
 
   const [villageCharacters, setVillageCharacters] = useState<VillageCharacter[]>([]);
   const [charactersDrawerOpen, setCharactersDrawerOpen] = useState(false);
+
+  const [routerSettings, setRouterSettings] = useState<RouterSettings>(loadRouterSettings);
+  const [llmDiscovery, setLlmDiscovery] = useState<LlmDiscoveryResponse | null>(null);
+  const [llmDiscovering, setLlmDiscovering] = useState(false);
+  const [modelRouterOpen, setModelRouterOpen] = useState(false);
+  const [regeneratingSceneId, setRegeneratingSceneId] = useState<string | null>(null);
 
   const lastSceneTriggerRef = useRef<string | null>(null);
   const sceneAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -247,12 +266,47 @@ export default function App() {
     }
   }, []);
 
+  const fetchLlmDiscovery = useCallback(
+    async (baseUrl?: string, useCloud?: boolean) => {
+      setLlmDiscovering(true);
+      try {
+        const res = await fetch('/api/llm/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ollamaBaseUrl: baseUrl ?? routerSettings.ollamaBaseUrl,
+            useOllamaCloud: useCloud ?? routerSettings.useOllamaCloud,
+          }),
+        });
+        if (res.ok) {
+          setLlmDiscovery((await res.json()) as LlmDiscoveryResponse);
+        }
+      } catch {
+        // ignore network failure
+      } finally {
+        setLlmDiscovering(false);
+      }
+    },
+    [routerSettings.ollamaBaseUrl, routerSettings.useOllamaCloud],
+  );
+
+  const handleChangeRouterSettings = useCallback((next: RouterSettings) => {
+    setRouterSettings(next);
+    saveRouterSettings(next);
+  }, []);
+
+  const handleClearStoryboardCache = useCallback(() => {
+    clearStoryboardCache();
+    setStoryboardNotice('Cleared local storyboard cache.');
+  }, []);
+
   useEffect(() => {
     fetchDoctor();
     fetchAssets();
     fetchOutputs();
     fetchVideoProvider();
     fetchCharacters();
+    fetchLlmDiscovery();
     fetchVoices(project.voiceLocaleFilter || 'en');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchDoctor, fetchAssets, fetchOutputs, fetchVideoProvider, fetchCharacters, fetchVoices]);
@@ -595,6 +649,39 @@ export default function App() {
     setIsGeneratingStoryboard(true);
     setIsPlaying(false);
     try {
+      const castIds = project.selectedCastIds || ['messenger', 'baker', 'village-elder'];
+      const modelSignature =
+        routerSettings.mode === 'offline'
+          ? 'offline'
+          : `${routerSettings.mode}:${routerSettings.routingMode}:${routerSettings.singleModel.provider}/${routerSettings.singleModel.model}:${routerSettings.tasks.storyboard.provider}/${routerSettings.tasks.storyboard.model}:${routerSettings.tasks.script.provider}/${routerSettings.tasks.script.model}`;
+
+      const cacheKey = buildStoryboardCacheKey({
+        topic: project.topic,
+        script: project.rawScript,
+        aspectRatio: project.aspectRatio,
+        targetDurationSec: project.targetDurationSec,
+        selectedCastIds: castIds,
+        modelSignature,
+      });
+
+      if (routerSettings.enableCache && (project.topic.trim() || project.rawScript.trim())) {
+        const cached = getCachedStoryboard(cacheKey);
+        if (cached && Array.isArray(cached.scenes) && cached.scenes.length > 0) {
+          const cachedScenes = cached.scenes as Scene[];
+          setProject((prev) => ({
+            ...prev,
+            title: cached.title || prev.title,
+            scenes: cachedScenes,
+          }));
+          setSelectedSceneId(cachedScenes[0].id);
+          setCurrentTimeSec(0);
+          setStoryboardNotice(
+            `Loaded ${cachedScenes.length} scenes from local cache (${cached.provider}: ${cached.model}).`,
+          );
+          return;
+        }
+      }
+
       const res = await fetch('/api/storyboard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -603,19 +690,34 @@ export default function App() {
           script: project.rawScript,
           aspectRatio: project.aspectRatio,
           targetDurationSec: project.targetDurationSec,
-          ollamaModel: project.ollamaModel,
-          selectedCastIds: project.selectedCastIds || ['messenger', 'baker', 'village-elder'],
+          selectedCastIds: castIds,
+          routerSettings,
         }),
       });
       const data = (await res.json()) as {
         error?: string;
         title?: string;
-        provider?: string;
+        provider?: 'ollama' | 'ollama-cloud' | 'gemini' | 'offline';
         model?: string;
+        usedFallback?: boolean;
+        repairedJson?: boolean;
+        latencyMs?: number;
         scenes?: Scene[];
       };
       if (!res.ok) throw new Error(data.error || 'Storyboard generation failed.');
       if (!data.scenes || data.scenes.length === 0) throw new Error('No scenes returned.');
+
+      if (routerSettings.enableCache && data.provider && data.model) {
+        setCachedStoryboard({
+          cacheKey,
+          title: data.title,
+          provider: data.provider,
+          model: data.model,
+          latencyMs: data.latencyMs || 0,
+          createdAt: new Date().toISOString(),
+          scenes: data.scenes,
+        });
+      }
 
       setProject((prev) => ({
         ...prev,
@@ -624,15 +726,75 @@ export default function App() {
       }));
       setSelectedSceneId(data.scenes[0].id);
       setCurrentTimeSec(0);
+
+      const extras = [
+        data.latencyMs ? `${(data.latencyMs / 1000).toFixed(1)}s` : '',
+        data.usedFallback ? 'fallback used' : '',
+        data.repairedJson ? 'JSON repaired' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       setStoryboardNotice(
-        `Generated ${data.scenes.length} scenes via local Ollama (${data.model}).`,
+        `Generated ${data.scenes.length} scenes via ${data.provider} (${data.model})${extras ? ` · ${extras}` : ''}.`,
       );
     } catch (err) {
       setStoryboardError(err instanceof Error ? err.message : 'Storyboard generation failed.');
     } finally {
       setIsGeneratingStoryboard(false);
     }
-  }, [project.topic, project.rawScript, project.aspectRatio, project.targetDurationSec, project.ollamaModel, project.selectedCastIds]);
+  }, [project.topic, project.rawScript, project.aspectRatio, project.targetDurationSec, project.selectedCastIds, routerSettings]);
+
+  const handleRegenerateScene = useCallback(
+    async (sceneId: string) => {
+      const idx = project.scenes.findIndex((s) => s.id === sceneId);
+      if (idx < 0) return;
+      const targetScene = project.scenes[idx];
+      setStoryboardError(null);
+      setStoryboardNotice(null);
+      setRegeneratingSceneId(sceneId);
+      try {
+        const res = await fetch('/api/llm/regenerate-scene', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            topic: project.topic,
+            aspectRatio: project.aspectRatio,
+            targetScene,
+            sceneIndex: idx,
+            totalScenes: project.scenes.length,
+            prevNarration: project.scenes[idx - 1]?.narration,
+            nextNarration: project.scenes[idx + 1]?.narration,
+            selectedCastIds: project.selectedCastIds || ['messenger', 'baker', 'village-elder'],
+            routerSettings,
+          }),
+        });
+        const data = (await res.json()) as {
+          error?: string;
+          provider?: string;
+          model?: string;
+          usedFallback?: boolean;
+          latencyMs?: number;
+          scene?: Scene;
+        };
+        if (!res.ok || !data.scene) throw new Error(data.error || 'Scene regeneration failed.');
+        commitProject(
+          (prev) => ({
+            ...prev,
+            scenes: prev.scenes.map((s) => (s.id === sceneId ? data.scene! : s)),
+          }),
+          true,
+        );
+        setStoryboardNotice(
+          `Rewrote Scene ${idx + 1} via ${data.provider} (${data.model})${data.usedFallback ? ' · fallback' : ''}.`,
+        );
+      } catch (err) {
+        setStoryboardError(err instanceof Error ? err.message : 'Scene regeneration failed.');
+      } finally {
+        setRegeneratingSceneId(null);
+      }
+    },
+    [project.scenes, project.topic, project.aspectRatio, project.selectedCastIds, routerSettings, commitProject],
+  );
 
   const handleSplitManually = useCallback(() => {
     setStoryboardError(null);
@@ -1265,14 +1427,25 @@ export default function App() {
 
   const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
   const activeCastCount = (project.selectedCastIds || ['messenger', 'baker', 'village-elder']).length;
+  const activeModelLabel =
+    routerSettings.mode === 'offline'
+      ? 'Offline'
+      : routerSettings.routingMode === 'single'
+        ? routerSettings.singleModel.model
+        : `${routerSettings.mode.toUpperCase()} · ${routerSettings.tasks.storyboard.model}`;
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-[#0E1013] text-[#ECEFF4] overflow-x-hidden lg:overflow-hidden">
       <TopBar
         activeTab={activeTab}
         castCount={activeCastCount}
+        activeModelLabel={activeModelLabel}
         onTabChange={setActiveTab}
         onOpenCharacters={() => setCharactersDrawerOpen(true)}
+        onOpenModelRouter={() => {
+          fetchLlmDiscovery();
+          setModelRouterOpen(true);
+        }}
         onPrimaryRender={() => handleStartRender('full')}
         isRendering={isRendering}
       />
@@ -1284,11 +1457,16 @@ export default function App() {
             doctor={doctor}
             videoProvider={videoProvider}
             villageCharacters={villageCharacters}
+            routerSettings={routerSettings}
             isGenerating={isGeneratingStoryboard}
             storyboardError={storyboardError}
             storyboardNotice={storyboardNotice}
             onUpdateProject={handleUpdateProject}
             onOpenCharacters={() => setCharactersDrawerOpen(true)}
+            onOpenModelRouter={() => {
+              fetchLlmDiscovery();
+              setModelRouterOpen(true);
+            }}
             onLoadTemplate={handleLoadTemplate}
             onGenerateStoryboard={handleGenerateStoryboard}
             onSplitManually={handleSplitManually}
@@ -1307,6 +1485,7 @@ export default function App() {
             sfxAssets={assets.sfx}
             availableVoices={availableVoices}
             synthesizingSceneId={synthesizingSceneId}
+            regeneratingSceneId={regeneratingSceneId}
             generatingClipSceneId={generatingClipSceneId}
             canUndo={historyPast.length > 0}
             canRedo={historyFuture.length > 0}
@@ -1331,6 +1510,7 @@ export default function App() {
             onAddScene={handleAddScene}
             onDuplicateScene={handleDuplicateScene}
             onSplitScene={handleSplitScene}
+            onRegenerateScene={handleRegenerateScene}
             onRegenerateSceneVoice={handleRegenerateSceneVoice}
             onGenerateSceneClip={handleGenerateSceneClip}
             onDeleteScene={handleDeleteScene}
@@ -1387,8 +1567,33 @@ export default function App() {
       )}
 
       {activeTab === 'setup' && (
-        <SetupView doctor={doctor} isLoading={doctorLoading} onRefresh={fetchDoctor} />
+        <SetupView
+          doctor={doctor}
+          isLoading={doctorLoading}
+          onRefresh={fetchDoctor}
+          routerSettings={routerSettings}
+          llmDiscovery={llmDiscovery}
+          llmDiscovering={llmDiscovering}
+          promptPreviewText={`${project.topic}\n${project.rawScript}`}
+          targetDurationSec={project.targetDurationSec}
+          onChangeRouterSettings={handleChangeRouterSettings}
+          onRefreshLlmDiscovery={fetchLlmDiscovery}
+          onClearStoryboardCache={handleClearStoryboardCache}
+        />
       )}
+
+      <ModelOptimizerDrawer
+        open={modelRouterOpen}
+        settings={routerSettings}
+        discovery={llmDiscovery}
+        discovering={llmDiscovering}
+        promptPreviewText={`${project.topic}\n${project.rawScript}`}
+        targetDurationSec={project.targetDurationSec}
+        onClose={() => setModelRouterOpen(false)}
+        onChange={handleChangeRouterSettings}
+        onRefreshDiscovery={fetchLlmDiscovery}
+        onClearCache={handleClearStoryboardCache}
+      />
 
       <CharacterLibraryDrawer
         open={charactersDrawerOpen}

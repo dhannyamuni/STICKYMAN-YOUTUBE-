@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Clapperboard, Download, Scissors, Sparkles, Upload, Users, Wand2 } from 'lucide-react';
+import { Clapperboard, Download, Scissors, SlidersHorizontal, Sparkles, Upload, Users, Wand2 } from 'lucide-react';
 import type {
   AspectRatio,
   DoctorReport,
@@ -16,6 +16,8 @@ import {
   VISUAL_STYLES,
   type NicheTemplate,
 } from '../shared/presets.ts';
+import { estimateTokensAndCost } from '../lib/llm/presets.ts';
+import type { RouterSettings } from '../lib/llm/types.ts';
 
 export interface VideoProviderMeta {
   provider: VideoProviderId;
@@ -30,11 +32,13 @@ interface ScriptPanelProps {
   doctor: DoctorReport | null;
   videoProvider: VideoProviderMeta | null;
   villageCharacters: VillageCharacter[];
+  routerSettings: RouterSettings;
   isGenerating: boolean;
   storyboardError: string | null;
   storyboardNotice: string | null;
   onUpdateProject: (patch: Partial<Project>) => void;
   onOpenCharacters: () => void;
+  onOpenModelRouter: () => void;
   onLoadTemplate: (template: NicheTemplate) => void;
   onGenerateStoryboard: () => void;
   onSplitManually: () => void;
@@ -44,14 +48,15 @@ interface ScriptPanelProps {
 
 export function ScriptPanel({
   project,
-  doctor,
   videoProvider,
   villageCharacters,
+  routerSettings,
   isGenerating,
   storyboardError,
   storyboardNotice,
   onUpdateProject,
   onOpenCharacters,
+  onOpenModelRouter,
   onLoadTemplate,
   onGenerateStoryboard,
   onSplitManually,
@@ -62,9 +67,18 @@ export function ScriptPanel({
   const selectedCastIds = project.selectedCastIds || ['messenger', 'baker', 'village-elder'];
   const activeCast = villageCharacters.filter((c) => selectedCastIds.includes(c.id));
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const installedModels = doctor?.ollamaModels || [];
-  const activeOllamaModel = project.ollamaModel || doctor?.ollamaModel || 'llama3.1';
-  const ollamaInfo = `Local Ollama (${activeOllamaModel})`;
+  const primaryModel =
+    routerSettings.mode === 'offline'
+      ? { provider: 'offline' as const, model: 'rule-based-parser' }
+      : routerSettings.routingMode === 'single'
+        ? routerSettings.singleModel
+        : routerSettings.tasks.storyboard;
+  const estimate = estimateTokensAndCost(
+    `${project.topic}\n${project.rawScript}`,
+    primaryModel.provider,
+    primaryModel.model,
+    project.targetDurationSec,
+  );
 
   return (
     <aside className="w-full lg:w-[292px] xl:w-[308px] shrink-0 bg-[#14171C] border-b lg:border-b-0 lg:border-r border-[#262B34] flex flex-col min-h-0">
@@ -362,41 +376,28 @@ export function ScriptPanel({
             Split Script Manually
           </button>
 
-          <div className="space-y-1">
-            <label htmlFor="ollama-model" className="block text-[11px] text-[#949DA9]">
-              Local Ollama Model
-            </label>
-            {installedModels.length > 0 ? (
-              <select
-                id="ollama-model"
-                value={activeOllamaModel}
-                onChange={(e) => onUpdateProject({ ollamaModel: e.target.value })}
-                className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-[#0E1013] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
+          <div className="p-2.5 bg-[#0E1013] border border-[#262B34] rounded-md space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-[#ECEFF4]">
+                AI Router · <span className="font-mono text-[#E5A00D] uppercase">{routerSettings.mode}</span>
+              </span>
+              <button
+                type="button"
+                onClick={onOpenModelRouter}
+                className="flex items-center gap-1 text-[11px] font-medium text-[#E5A00D] hover:text-[#F2B632] cursor-pointer whitespace-nowrap"
               >
-                {!installedModels.includes(activeOllamaModel) && (
-                  <option value={activeOllamaModel}>{activeOllamaModel}</option>
-                )}
-                {installedModels.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                id="ollama-model"
-                type="text"
-                value={activeOllamaModel}
-                onChange={(e) => onUpdateProject({ ollamaModel: e.target.value })}
-                placeholder="llama3.1"
-                className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-[#0E1013] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
-              />
-            )}
+                <SlidersHorizontal className="w-3 h-3" />
+                Optimize
+              </button>
+            </div>
+            <p className="text-[10px] font-mono text-[#949DA9] truncate">
+              {primaryModel.provider}: {primaryModel.model}
+            </p>
+            <p className="text-[10px] font-mono text-[#68707D]">
+              Est: {estimate.label}
+              {routerSettings.enableCache ? ' · cached' : ''}
+            </p>
           </div>
-
-          <p className="text-[11px] text-[#68707D] leading-snug">
-            {ollamaInfo} · local only
-          </p>
 
           {storyboardNotice && (
             <p className="text-xs text-[#22C55E] bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-md px-2.5 py-2 leading-snug">
