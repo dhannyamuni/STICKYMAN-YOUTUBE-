@@ -1,0 +1,245 @@
+export type AspectRatio = '16:9' | '9:16';
+
+export type VisualStyle = 'whiteboard' | 'stickman-bw' | 'retro-crt';
+
+export type StickmanPose =
+  | 'idle'
+  | 'happy'
+  | 'thinking'
+  | 'shocked'
+  | 'pointing'
+  | 'running'
+  | 'explaining'
+  | 'celebrating';
+
+export type StickmanExpression =
+  | 'neutral'
+  | 'happy'
+  | 'surprised'
+  | 'focused'
+  | 'concerned';
+
+export type SceneProp =
+  | 'none'
+  | 'lightbulb'
+  | 'chart'
+  | 'laptop'
+  | 'clock'
+  | 'book'
+  | 'rocket'
+  | 'speech-bubble'
+  | 'gear'
+  | 'coin-stack';
+
+export type CameraMove =
+  | 'static'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'pan-left'
+  | 'pan-right'
+  | 'shake';
+
+export type BuiltinSfxCue = 'none' | 'whoosh' | 'pop' | 'chime' | 'typing';
+
+export type SceneTransition = 'cut' | 'fade' | 'slide-left' | 'slide-up' | 'ink-wipe';
+
+export type CaptionStyle = 'word-highlight' | 'phrase';
+
+export type CaptionPosition = 'top' | 'center' | 'bottom';
+
+export interface CaptionConfig {
+  position: CaptionPosition;
+  sizeScale: number; // 0.75 .. 1.4
+  textColor: string; // hex or empty to use style default
+  highlightColor: string; // hex
+  bgOpacity: number; // 0 .. 1
+}
+
+export type SceneLayout = 'single' | 'duo' | 'group';
+
+export type ActiveSpeaker = 'left' | 'right' | 'both';
+
+export type RenderMode = 'canvas' | 'ai-video';
+
+export type VideoProviderId = 'mock' | 'veo' | 'fal' | 'replicate' | 'kling';
+
+export type ExportQuality = 'draft' | 'standard' | 'high';
+
+export type LlmProvider = 'ollama';
+
+export interface SceneCharacter {
+  id: string;
+  name: string;
+  positionX: number; // 0.14 .. 0.86 normalized horizontal position
+  facing: 'left' | 'right';
+  pose: StickmanPose;
+  expression: StickmanExpression;
+  color: string; // hex stroke color or empty for style default
+  isSpeaking: boolean;
+  voice?: string;
+}
+
+export type VillageSettingId =
+  | 'coastal_alley'
+  | 'fountain_square'
+  | 'seaside_cliff_road'
+  | 'harbour'
+  | 'cottage_gate'
+  | 'sunset_cliff';
+
+export type VillageCameraShot =
+  | 'wide_establishing'
+  | 'medium_tracking'
+  | 'closeup_prop'
+  | 'sunset_pan';
+
+export interface VillageCharacter {
+  id: string;
+  number: string;
+  name: string;
+  role: string;
+  description: string;
+  props: string;
+  voice: string;
+  voiceLabel?: string;
+  color: string;
+  heightScale: number;
+  defaultPose: StickmanPose;
+  referenceImageFilename?: string;
+  referenceImageUrl?: string;
+  isBuiltin?: boolean;
+}
+
+export interface WordTiming {
+  word: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface Scene {
+  id: string;
+  narration: string;
+  headlineOverlay: string;
+  durationSec: number;
+  pose: StickmanPose;
+  expression: StickmanExpression;
+  layout?: SceneLayout;
+  secondPose?: StickmanPose;
+  secondExpression?: StickmanExpression;
+  activeSpeaker?: ActiveSpeaker;
+  secondVoice?: string;
+  characters?: SceneCharacter[];
+  prop: SceneProp;
+  camera: CameraMove;
+  transition?: SceneTransition;
+  sfxCue: string; // BuiltinSfxCue or "sfx:<filename>"
+  // AI Video (Cinematic Anime-Stickman) storyboard & generated clip fields
+  castIds?: string[]; // Village Cast character IDs in this scene
+  speakerId?: string; // character ID or 'narrator'
+  setting?: VillageSettingId;
+  villageCamera?: VillageCameraShot;
+  cameraShot?: string;
+  visualPrompt?: string;
+  sfxPrompt?: string;
+  clipUrl?: string;
+  clipFilename?: string;
+  clipProvider?: VideoProviderId;
+  clipStatus?: 'idle' | 'generating' | 'ready' | 'error';
+  clipError?: string;
+  audioUrl?: string;
+  audioFilename?: string;
+  wordTimings: WordTiming[];
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  topic: string;
+  rawScript: string;
+  aspectRatio: AspectRatio;
+  targetDurationSec: 30 | 60 | 180;
+  renderMode?: RenderMode;
+  style: VisualStyle;
+  ollamaModel?: string;
+  selectedCastIds?: string[]; // Active Village Cast character IDs for the story
+  characterSheet?: string;
+  artStyleLock?: string;
+  fps: number;
+  voice: string;
+  speechRate: string; // e.g. "+0%", "+10%", "-10%"
+  speechPitch?: string; // e.g. "-10Hz", "+0Hz", "+15Hz"
+  voiceLocaleFilter?: string; // e.g. "en", "all", "es", "fr", ...
+  exportQuality?: ExportQuality;
+  captionsEnabled: boolean;
+  captionStyle: CaptionStyle;
+  captionConfig?: CaptionConfig;
+  bgmTrack: string | null; // filename inside /assets/bgm
+  bgmVolume: number; // 0..1
+  autoDucking: boolean;
+  scenes: Scene[];
+}
+
+export interface DoctorCheck {
+  id: 'node' | 'python' | 'edge-tts' | 'ffmpeg' | 'ollama';
+  label: string;
+  required: boolean;
+  status: 'ready' | 'missing' | 'offline';
+  version?: string;
+  details: string;
+  fixCommands: {
+    macOS: string;
+    linux: string;
+    windows: string;
+  };
+}
+
+export interface DoctorReport {
+  checkedAt: string;
+  allRequiredReady: boolean;
+  llmProvider: LlmProvider;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaModels: string[];
+  checks: DoctorCheck[];
+}
+
+export interface RenderJobStatus {
+  id: string;
+  mode: 'preview20' | 'full';
+  phase: 'uploading' | 'encoding' | 'done' | 'error' | 'cancelled';
+  currentFrame: number;
+  totalFrames: number;
+  percent: number;
+  message: string;
+  outputUrl?: string;
+  srtUrl?: string;
+  vttUrl?: string;
+  outputFilename?: string;
+  error?: string;
+}
+
+export interface OutputRecord {
+  filename: string;
+  title: string;
+  mode: 'preview20' | 'full';
+  style: VisualStyle;
+  aspectRatio: AspectRatio;
+  durationSec: number;
+  fps: number;
+  sizeBytes: number;
+  createdAt: string;
+  videoUrl: string;
+  srtUrl?: string;
+  vttUrl?: string;
+}
+
+export interface LocalAudioAsset {
+  filename: string;
+  sizeBytes: number;
+  url: string;
+}
+
+export interface AssetsListing {
+  bgm: LocalAudioAsset[];
+  sfx: LocalAudioAsset[];
+}

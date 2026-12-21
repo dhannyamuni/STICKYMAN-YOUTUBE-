@@ -1,0 +1,1407 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AssetsListing,
+  DoctorReport,
+  OutputRecord,
+  Project,
+  RenderJobStatus,
+  Scene,
+  VillageCharacter,
+} from './shared/types.ts';
+import {
+  buildProjectFromTemplate,
+  createDefaultProject,
+  createScene,
+  splitScriptToScenes,
+  type NicheTemplate,
+} from './shared/presets.ts';
+import { compileVillageVisualPrompt } from './shared/village.ts';
+import {
+  estimateWordTimings,
+  formatSrt,
+  formatVtt,
+  getTotalDuration,
+} from './shared/subtitles.ts';
+import {
+  findSceneAtTime,
+  preloadVillageSceneAssets,
+  renderAnimeStoryboardCard,
+  renderFrame,
+  setRendererVillageLibrary,
+} from './engine/renderer.ts';
+import { playBuiltinSfxPreview } from './engine/previewAudio.ts';
+import { runLocalRender } from './utils/exportClient.ts';
+import { TopBar, type StudioTab } from './components/TopBar.tsx';
+import { ScriptPanel, type VideoProviderMeta } from './components/ScriptPanel.tsx';
+import { StageAndTimeline } from './components/StageAndTimeline.tsx';
+import { AudioExportPanel } from './components/AudioExportPanel.tsx';
+import { CharactersGalleryView } from './components/CharactersGalleryView.tsx';
+import { RendersView } from './components/RendersView.tsx';
+import { SetupView } from './components/SetupView.tsx';
+import { CharacterLibraryDrawer } from './components/CharacterLibraryDrawer.tsx';
+
+const STORAGE_KEY = 'stickman_video_director_project_v1';
+
+function loadInitialProject(): Project {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Project;
+      if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return createDefaultProject();
+}
+
+function downloadTextFile(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<StudioTab>(() =>
+    typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/characters'
+      ? 'characters'
+      : 'studio',
+  );
+  const [project, setProject] = useState<Project>(loadInitialProject);
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(
+    () => loadInitialProject().scenes[0]?.id || null,
+  );
+  const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [loopSelectedScene, setLoopSelectedScene] = useState(false);
+  const [browserSpeechPreview, setBrowserSpeechPreview] = useState(true);
+
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
+  const [doctorLoading, setDoctorLoading] = useState(false);
+  const [assets, setAssets] = useState<AssetsListing>({ bgm: [], sfx: [] });
+  const [outputs, setOutputs] = useState<OutputRecord[]>([]);
+  const [outputsLoading, setOutputsLoading] = useState(false);
+
+  const [isGeneratingStoryboard, setIsGeneratingStoryboard] = useState(false);
+  const [storyboardError, setStoryboardError] = useState<string | null>(null);
+  const [storyboardNotice, setStoryboardNotice] = useState<string | null>(null);
+
+  const [isSynthesizingTts, setIsSynthesizingTts] = useState(false);
+  const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
+  const [synthesizingSceneId, setSynthesizingSceneId] = useState<string | null>(null);
+  const [availableVoices, setAvailableVoices] = useState<Array<{ id: string; label: string; locale: string }>>([]);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+
+  const [historyPast, setHistoryPast] = useState<Project[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<Project[]>([]);
+  const lastHistoryPushRef = useRef<number>(0);
+
+  const [renderJob, setRenderJob] = useState<RenderJobStatus | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const renderAbortRef = useRef<AbortController | null>(null);
+
+  const [videoProvider, setVideoProvider] = useState<VideoProviderMeta | null>(null);
+  const [generatingClipSceneId, setGeneratingClipSceneId] = useState<string | null>(null);
+  const [isGeneratingClips, setIsGeneratingClips] = useState(false);
+  const [isAssemblingVideo, setIsAssemblingVideo] = useState(false);
+  const [aiVideoNotice, setAiVideoNotice] = useState<string | null>(null);
+  const [aiVideoError, setAiVideoError] = useState<string | null>(null);
+
+  const [villageCharacters, setVillageCharacters] = useState<VillageCharacter[]>([]);
+  const [charactersDrawerOpen, setCharactersDrawerOpen] = useState(false);
+
+  const lastSceneTriggerRef = useRef<string | null>(null);
+  const sceneAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sfxAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const totalDuration = useMemo(() => getTotalDuration(project.scenes), [project.scenes]);
+
+  const commitProject = useCallback((updater: (prev: Project) => Project, forcePush = false) => {
+    setProject((prev) => {
+      const next = updater(prev);
+      if (next === prev) return prev;
+      const now = Date.now();
+      if (forcePush || now - lastHistoryPushRef.current > 450) {
+        setHistoryPast((p) => [...p.slice(-39), prev]);
+        setHistoryFuture([]);
+        lastHistoryPushRef.current = now;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    if (historyPast.length === 0) return;
+    const previous = historyPast[historyPast.length - 1];
+    setHistoryPast((past) => past.slice(0, -1));
+    setHistoryFuture((future) => [project, ...future.slice(0, 39)]);
+    setProject(previous);
+    if (!previous.scenes.some((s) => s.id === selectedSceneId)) {
+      setSelectedSceneId(previous.scenes[0]?.id || null);
+    }
+    lastHistoryPushRef.current = 0;
+  }, [historyPast, project, selectedSceneId]);
+
+  const handleRedo = useCallback(() => {
+    if (historyFuture.length === 0) return;
+    const next = historyFuture[0];
+    setHistoryFuture((future) => future.slice(1));
+    setHistoryPast((past) => [...past.slice(-39), project]);
+    setProject(next);
+    if (!next.scenes.some((s) => s.id === selectedSceneId)) {
+      setSelectedSceneId(next.scenes[0]?.id || null);
+    }
+    lastHistoryPushRef.current = 0;
+  }, [historyFuture, project, selectedSceneId]);
+
+  // Persist project draft locally
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(project));
+    } catch {
+      // ignore quota errors
+    }
+  }, [project]);
+
+  const fetchDoctor = useCallback(async () => {
+    setDoctorLoading(true);
+    try {
+      const res = await fetch('/api/doctor');
+      if (res.ok) setDoctor((await res.json()) as DoctorReport);
+    } catch {
+      // ignore network failure
+    } finally {
+      setDoctorLoading(false);
+    }
+  }, []);
+
+  const fetchAssets = useCallback(async () => {
+    try {
+      const res = await fetch('/api/assets');
+      if (res.ok) setAssets((await res.json()) as AssetsListing);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const fetchOutputs = useCallback(async () => {
+    setOutputsLoading(true);
+    try {
+      const res = await fetch('/api/outputs');
+      if (res.ok) {
+        const data = (await res.json()) as { outputs?: OutputRecord[] };
+        setOutputs(data.outputs || []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setOutputsLoading(false);
+    }
+  }, []);
+
+  const fetchVoices = useCallback(async (locale = 'en') => {
+    try {
+      const res = await fetch(`/api/tts/voices?locale=${encodeURIComponent(locale)}`);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          voices?: Array<{ id: string; label: string; locale: string }>;
+        };
+        if (data.voices && data.voices.length > 0) setAvailableVoices(data.voices);
+      }
+    } catch {
+      // keep curated defaults
+    }
+  }, []);
+
+  const fetchVideoProvider = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ai-video/provider');
+      if (res.ok) setVideoProvider((await res.json()) as VideoProviderMeta);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const fetchCharacters = useCallback(async () => {
+    try {
+      const res = await fetch('/api/characters');
+      if (res.ok) {
+        const data = (await res.json()) as { characters?: VillageCharacter[] };
+        const chars = data.characters || [];
+        setVillageCharacters(chars);
+        setRendererVillageLibrary(chars);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchDoctor();
+    fetchAssets();
+    fetchOutputs();
+    fetchVideoProvider();
+    fetchCharacters();
+    fetchVoices(project.voiceLocaleFilter || 'en');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchDoctor, fetchAssets, fetchOutputs, fetchVideoProvider, fetchCharacters, fetchVoices]);
+
+  // Clean up audio & speech synthesis helper
+  const stopPreviewAudio = useCallback(() => {
+    if (sceneAudioRef.current) {
+      sceneAudioRef.current.pause();
+      sceneAudioRef.current = null;
+    }
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.pause();
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  // Trigger scene audio / SFX when entering a new scene during playback
+  const triggerSceneAudio = useCallback(
+    (scene: Scene, localTimeSec: number) => {
+      // Stop prior voice audio
+      if (sceneAudioRef.current) {
+        sceneAudioRef.current.pause();
+        sceneAudioRef.current = null;
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+
+      // SFX cue at scene start
+      if (localTimeSec < 0.35 && scene.sfxCue && scene.sfxCue !== 'none') {
+        if (scene.sfxCue.startsWith('sfx:')) {
+          const fname = scene.sfxCue.slice(4);
+          const sfxItem = assets.sfx.find((a) => a.filename === fname);
+          if (sfxItem) {
+            const audio = new Audio(sfxItem.url);
+            audio.volume = 0.6;
+            sfxAudioRef.current = audio;
+            audio.play().catch(() => {});
+          }
+        } else {
+          playBuiltinSfxPreview(scene.sfxCue);
+        }
+      }
+
+      // Real edge-tts MP3 takes precedence over browser speech synthesis
+      if (scene.audioUrl) {
+        const audio = new Audio(scene.audioUrl);
+        audio.currentTime = Math.max(0, localTimeSec);
+        sceneAudioRef.current = audio;
+        audio.play().catch(() => {});
+      } else if (
+        browserSpeechPreview &&
+        localTimeSec < 0.4 &&
+        scene.narration.trim() &&
+        typeof window !== 'undefined' &&
+        'speechSynthesis' in window
+      ) {
+        const utter = new SpeechSynthesisUtterance(scene.narration);
+        const rateMatch = project.speechRate.match(/^([+-]?\d+)%$/);
+        const pct = rateMatch ? Number(rateMatch[1]) : 0;
+        utter.rate = Math.max(0.75, Math.min(1.4, 1 + pct / 100));
+        window.speechSynthesis.speak(utter);
+      }
+    },
+    [assets.sfx, browserSpeechPreview, project.speechRate],
+  );
+
+  // Selected scene bounds for "Preview Scene" loop mode
+  const selectedBounds = useMemo(() => {
+    let cursor = 0;
+    for (const s of project.scenes) {
+      const dur = Math.max(0.5, s.durationSec);
+      if (s.id === selectedSceneId) return { start: cursor, end: cursor + dur, scene: s };
+      cursor += dur;
+    }
+    return null;
+  }, [project.scenes, selectedSceneId]);
+
+  // Playback loop via requestAnimationFrame
+  useEffect(() => {
+    if (!isPlaying) {
+      stopPreviewAudio();
+      lastSceneTriggerRef.current = null;
+      return;
+    }
+
+    // Start BGM preview if selected
+    if (project.bgmTrack) {
+      const bgmItem = assets.bgm.find((a) => a.filename === project.bgmTrack);
+      if (bgmItem) {
+        if (!bgmAudioRef.current || bgmAudioRef.current.dataset.src !== bgmItem.url) {
+          const el = new Audio(bgmItem.url);
+          el.loop = true;
+          el.dataset.src = bgmItem.url;
+          bgmAudioRef.current = el;
+        }
+        bgmAudioRef.current.volume = project.autoDucking
+          ? Math.max(0.05, project.bgmVolume * 0.45)
+          : project.bgmVolume;
+        bgmAudioRef.current.play().catch(() => {});
+      }
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+
+      setCurrentTimeSec((prev) => {
+        let next = prev + dt;
+        if (loopSelectedScene && selectedBounds) {
+          if (next >= selectedBounds.end || next < selectedBounds.start) {
+            next = selectedBounds.start;
+            lastSceneTriggerRef.current = null;
+          }
+        } else if (next >= totalDuration) {
+          setIsPlaying(false);
+          return 0;
+        }
+
+        const active = findSceneAtTime(project.scenes, next);
+        if (active && lastSceneTriggerRef.current !== active.scene.id) {
+          lastSceneTriggerRef.current = active.scene.id;
+          triggerSceneAudio(active.scene, active.localTime);
+        }
+        return next;
+      });
+
+      rafId = requestAnimationFrame(step);
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(rafId);
+      stopPreviewAudio();
+    };
+  }, [
+    isPlaying,
+    loopSelectedScene,
+    selectedBounds,
+    totalDuration,
+    project.scenes,
+    project.bgmTrack,
+    project.bgmVolume,
+    project.autoDucking,
+    assets.bgm,
+    triggerSceneAudio,
+    stopPreviewAudio,
+  ]);
+
+  const handleUpdateProject = useCallback(
+    (patch: Partial<Project>) => {
+      commitProject((prev) => ({ ...prev, ...patch }));
+    },
+    [commitProject],
+  );
+
+  const handleUpdateScene = useCallback(
+    (sceneId: string, patch: Partial<Scene>) => {
+      commitProject((prev) => ({
+        ...prev,
+        scenes: prev.scenes.map((s) => {
+          if (s.id !== sceneId) return s;
+          const updated: Scene = { ...s, ...patch };
+          if (patch.narration !== undefined && patch.narration !== s.narration) {
+            updated.audioUrl = undefined;
+            updated.audioFilename = undefined;
+            updated.wordTimings = estimateWordTimings(updated.narration, updated.durationSec);
+          } else if (patch.durationSec !== undefined && !updated.audioUrl) {
+            updated.wordTimings = estimateWordTimings(updated.narration, updated.durationSec);
+          }
+          return updated;
+        }),
+      }));
+    },
+    [commitProject],
+  );
+
+  const handleAddScene = useCallback(() => {
+    const newScene = createScene({
+      id: `scene-${Date.now()}`,
+      narration: 'Explain your next key point clearly in one crisp sentence.',
+      headlineOverlay: 'Next Key Point',
+      durationSec: 5.5,
+      pose: 'explaining',
+      expression: 'neutral',
+      prop: 'lightbulb',
+      camera: 'static',
+      sfxCue: 'pop',
+    });
+    commitProject((prev) => ({ ...prev, scenes: [...prev.scenes, newScene] }), true);
+    setSelectedSceneId(newScene.id);
+  }, [commitProject]);
+
+  const handleDeleteScene = useCallback(
+    (sceneId: string) => {
+      commitProject((prev) => {
+        if (prev.scenes.length <= 1) return prev;
+        const filtered = prev.scenes.filter((s) => s.id !== sceneId);
+        if (selectedSceneId === sceneId) setSelectedSceneId(filtered[0]?.id || null);
+        return { ...prev, scenes: filtered };
+      }, true);
+    },
+    [selectedSceneId, commitProject],
+  );
+
+  const handleMoveScene = useCallback(
+    (sceneId: string, dir: -1 | 1) => {
+      commitProject((prev) => {
+        const idx = prev.scenes.findIndex((s) => s.id === sceneId);
+        if (idx < 0) return prev;
+        const target = idx + dir;
+        if (target < 0 || target >= prev.scenes.length) return prev;
+        const next = [...prev.scenes];
+        const [item] = next.splice(idx, 1);
+        next.splice(target, 0, item);
+        return { ...prev, scenes: next };
+      }, true);
+    },
+    [commitProject],
+  );
+
+  const handleReorderScene = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      commitProject((prev) => {
+        if (
+          fromIndex < 0 ||
+          toIndex < 0 ||
+          fromIndex >= prev.scenes.length ||
+          toIndex >= prev.scenes.length ||
+          fromIndex === toIndex
+        ) {
+          return prev;
+        }
+        const next = [...prev.scenes];
+        const [moved] = next.splice(fromIndex, 1);
+        next.splice(toIndex, 0, moved);
+        return { ...prev, scenes: next };
+      }, true);
+    },
+    [commitProject],
+  );
+
+  const handleDuplicateScene = useCallback(
+    (sceneId: string) => {
+      commitProject((prev) => {
+        const idx = prev.scenes.findIndex((s) => s.id === sceneId);
+        if (idx < 0) return prev;
+        const src = prev.scenes[idx];
+        const copy: Scene = {
+          ...src,
+          id: `scene-${Date.now()}-copy`,
+          audioUrl: undefined,
+          audioFilename: undefined,
+          wordTimings: estimateWordTimings(src.narration, src.durationSec),
+        };
+        const next = [...prev.scenes];
+        next.splice(idx + 1, 0, copy);
+        setSelectedSceneId(copy.id);
+        return { ...prev, scenes: next };
+      }, true);
+    },
+    [commitProject],
+  );
+
+  const handleSplitScene = useCallback(
+    (sceneId: string) => {
+      setIsPlaying(false);
+      setProject((prev) => {
+        const idx = prev.scenes.findIndex((s) => s.id === sceneId);
+        if (idx < 0) return prev;
+        const src = prev.scenes[idx];
+        // Locate scene start time to split near playhead if inside this scene
+        let sceneStart = 0;
+        for (let i = 0; i < idx; i++) sceneStart += Math.max(0.5, prev.scenes[i].durationSec);
+        const inside = currentTimeSec > sceneStart + 0.8 && currentTimeSec < sceneStart + src.durationSec - 0.8;
+        const ratio = inside ? (currentTimeSec - sceneStart) / Math.max(1, src.durationSec) : 0.5;
+
+        const durA = Number(Math.max(1.5, Math.round(src.durationSec * ratio * 10) / 10).toFixed(1));
+        const durB = Number(Math.max(1.5, Math.round((src.durationSec - durA) * 10) / 10).toFixed(1));
+
+        const words = src.narration.trim().split(/\s+/).filter(Boolean);
+        const cutWord = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+        const textA = words.length > 1 ? words.slice(0, cutWord).join(' ') : src.narration;
+        const textB = words.length > 1 ? words.slice(cutWord).join(' ') : 'Continue the thought clearly here.';
+
+        const partA: Scene = {
+          ...src,
+          narration: textA,
+          durationSec: durA,
+          audioUrl: undefined,
+          audioFilename: undefined,
+          wordTimings: estimateWordTimings(textA, durA),
+        };
+        const partB: Scene = {
+          ...src,
+          id: `scene-${Date.now()}-split`,
+          narration: textB,
+          headlineOverlay: `${src.headlineOverlay} (2)`,
+          durationSec: durB,
+          transition: 'fade',
+          audioUrl: undefined,
+          audioFilename: undefined,
+          wordTimings: estimateWordTimings(textB, durB),
+        };
+
+        const next = [...prev.scenes];
+        next.splice(idx, 1, partA, partB);
+        setSelectedSceneId(partB.id);
+        return { ...prev, scenes: next };
+      });
+    },
+    [currentTimeSec],
+  );
+
+  const handleLoadTemplate = useCallback((template: NicheTemplate) => {
+    setIsPlaying(false);
+    setStoryboardError(null);
+    setTtsError(null);
+    const fresh = buildProjectFromTemplate(template);
+    setProject((prev) => ({
+      ...fresh,
+      aspectRatio: prev.aspectRatio,
+      voice: prev.voice,
+      speechRate: prev.speechRate,
+      captionConfig: prev.captionConfig || fresh.captionConfig,
+    }));
+    setSelectedSceneId(fresh.scenes[0]?.id || null);
+    setCurrentTimeSec(0);
+    setStoryboardNotice(`Loaded "${template.title}" (${template.niche}) template.`);
+  }, []);
+
+  const handleGenerateStoryboard = useCallback(async () => {
+    setStoryboardError(null);
+    setStoryboardNotice(null);
+    setIsGeneratingStoryboard(true);
+    setIsPlaying(false);
+    try {
+      const res = await fetch('/api/storyboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: project.topic,
+          script: project.rawScript,
+          aspectRatio: project.aspectRatio,
+          targetDurationSec: project.targetDurationSec,
+          ollamaModel: project.ollamaModel,
+          selectedCastIds: project.selectedCastIds || ['messenger', 'baker', 'village-elder'],
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        title?: string;
+        provider?: string;
+        model?: string;
+        scenes?: Scene[];
+      };
+      if (!res.ok) throw new Error(data.error || 'Storyboard generation failed.');
+      if (!data.scenes || data.scenes.length === 0) throw new Error('No scenes returned.');
+
+      setProject((prev) => ({
+        ...prev,
+        title: data.title || prev.title,
+        scenes: data.scenes!,
+      }));
+      setSelectedSceneId(data.scenes[0].id);
+      setCurrentTimeSec(0);
+      setStoryboardNotice(
+        `Generated ${data.scenes.length} scenes via local Ollama (${data.model}).`,
+      );
+    } catch (err) {
+      setStoryboardError(err instanceof Error ? err.message : 'Storyboard generation failed.');
+    } finally {
+      setIsGeneratingStoryboard(false);
+    }
+  }, [project.topic, project.rawScript, project.aspectRatio, project.targetDurationSec, project.ollamaModel, project.selectedCastIds]);
+
+  const handleSplitManually = useCallback(() => {
+    setStoryboardError(null);
+    setStoryboardNotice(null);
+    const source = project.rawScript.trim() || project.topic.trim();
+    if (!source) {
+      setStoryboardError('Paste a script or enter a topic first.');
+      return;
+    }
+    const scenes = splitScriptToScenes(source, project.targetDurationSec);
+    if (scenes.length === 0) {
+      setStoryboardError('Could not split text into scenes.');
+      return;
+    }
+    setIsPlaying(false);
+    setProject((prev) => ({ ...prev, scenes }));
+    setSelectedSceneId(scenes[0].id);
+    setCurrentTimeSec(0);
+    setStoryboardNotice(`Split script into ${scenes.length} timed scenes locally.`);
+  }, [project.rawScript, project.topic, project.targetDurationSec]);
+
+  const handleExportJson = useCallback(() => {
+    const safeName = (project.title || 'stickman-project').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadTextFile(`${safeName}.json`, JSON.stringify(project, null, 2), 'application/json');
+  }, [project]);
+
+  const handleImportJson = useCallback(async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Project;
+      if (!parsed || !Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+        throw new Error('Invalid project JSON: missing scenes array.');
+      }
+      setIsPlaying(false);
+      setProject(parsed);
+      setSelectedSceneId(parsed.scenes[0].id);
+      setCurrentTimeSec(0);
+      setStoryboardError(null);
+      setStoryboardNotice(`Imported "${parsed.title || file.name}".`);
+    } catch (err) {
+      setStoryboardError(err instanceof Error ? err.message : 'Could not import project JSON.');
+    }
+  }, []);
+
+  const handleChangeVoiceLocale = useCallback(
+    async (locale: string) => {
+      handleUpdateProject({ voiceLocaleFilter: locale });
+      try {
+        const res = await fetch(`/api/tts/voices?locale=${encodeURIComponent(locale)}`);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            voices?: Array<{ id: string; label: string; locale: string }>;
+          };
+          const list = data.voices || [];
+          setAvailableVoices(list);
+          if (list.length > 0 && !list.some((v) => v.id === project.voice)) {
+            handleUpdateProject({ voice: list[0].id });
+          }
+        }
+      } catch {
+        setTtsError('Could not load voices for that language.');
+      }
+    },
+    [handleUpdateProject, project.voice],
+  );
+
+  const handlePreviewVoice = useCallback(async () => {
+    if (previewVoiceAudioRef.current) {
+      previewVoiceAudioRef.current.pause();
+      previewVoiceAudioRef.current = null;
+      if (isPreviewingVoice) {
+        setIsPreviewingVoice(false);
+        return;
+      }
+    }
+    setTtsError(null);
+    setIsPreviewingVoice(true);
+    try {
+      const res = await fetch('/api/tts/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voice: project.voice,
+          rate: project.speechRate,
+          pitch: project.speechPitch || '+0Hz',
+        }),
+      });
+      const data = (await res.json()) as { audioDataUrl?: string; error?: string };
+      if (!res.ok || !data.audioDataUrl) throw new Error(data.error || 'Voice sample failed.');
+      const audio = new Audio(data.audioDataUrl);
+      previewVoiceAudioRef.current = audio;
+      audio.onended = () => {
+        setIsPreviewingVoice(false);
+        previewVoiceAudioRef.current = null;
+      };
+      audio.onerror = () => {
+        setIsPreviewingVoice(false);
+        previewVoiceAudioRef.current = null;
+      };
+      await audio.play();
+    } catch (err) {
+      setIsPreviewingVoice(false);
+      setTtsError(err instanceof Error ? err.message : 'Voice sample preview failed.');
+    }
+  }, [isPreviewingVoice, project.voice, project.speechRate, project.speechPitch]);
+
+  const handleGenerateVoiceover = useCallback(async () => {
+    setTtsError(null);
+    setTtsNotice(null);
+    setIsSynthesizingTts(true);
+    setIsPlaying(false);
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scenes: project.scenes,
+          voice: project.voice,
+          rate: project.speechRate,
+          pitch: project.speechPitch || '+0Hz',
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        engine?: string;
+        results?: Array<{
+          sceneId: string;
+          audioUrl: string;
+          audioFilename: string;
+          durationSec: number;
+          wordTimings: Scene['wordTimings'];
+        }>;
+      };
+      if (!res.ok) throw new Error(data.error || 'Voiceover generation failed.');
+      const byId = new Map((data.results || []).map((r) => [r.sceneId, r]));
+      setProject((prev) => ({
+        ...prev,
+        scenes: prev.scenes.map((s) => {
+          const r = byId.get(s.id);
+          if (!r) return s;
+          return {
+            ...s,
+            audioUrl: r.audioUrl,
+            audioFilename: r.audioFilename,
+            durationSec: r.durationSec,
+            wordTimings: r.wordTimings,
+          };
+        }),
+      }));
+      setTtsNotice(
+        `Synthesized ${data.results?.length || 0} scene(s) via Microsoft Edge TTS with synced word timings.`,
+      );
+    } catch (err) {
+      setTtsError(err instanceof Error ? err.message : 'Voiceover synthesis failed.');
+    } finally {
+      setIsSynthesizingTts(false);
+    }
+  }, [project.scenes, project.voice, project.speechRate, project.speechPitch]);
+
+  const handleRegenerateSceneVoice = useCallback(
+    async (sceneId: string) => {
+      const target = project.scenes.find((s) => s.id === sceneId);
+      if (!target) return;
+      setTtsError(null);
+      setTtsNotice(null);
+      setSynthesizingSceneId(sceneId);
+      setIsPlaying(false);
+      try {
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scenes: [target],
+            voice: project.voice,
+            rate: project.speechRate,
+            pitch: project.speechPitch || '+0Hz',
+          }),
+        });
+        const data = (await res.json()) as {
+          error?: string;
+          results?: Array<{
+            sceneId: string;
+            audioUrl: string;
+            audioFilename: string;
+            durationSec: number;
+            wordTimings: Scene['wordTimings'];
+          }>;
+        };
+        if (!res.ok) throw new Error(data.error || 'Scene voice generation failed.');
+        const r = data.results?.[0];
+        if (!r) throw new Error('No audio returned for scene.');
+        setProject((prev) => ({
+          ...prev,
+          scenes: prev.scenes.map((s) =>
+            s.id === sceneId
+              ? {
+                  ...s,
+                  audioUrl: r.audioUrl,
+                  audioFilename: r.audioFilename,
+                  durationSec: r.durationSec,
+                  wordTimings: r.wordTimings,
+                }
+              : s,
+          ),
+        }));
+        setTtsNotice(`Updated voiceover for "${target.headlineOverlay || 'scene'}" (${r.durationSec.toFixed(1)}s).`);
+      } catch (err) {
+        setTtsError(err instanceof Error ? err.message : 'Scene voice synthesis failed.');
+      } finally {
+        setSynthesizingSceneId(null);
+      }
+    },
+    [project.scenes, project.voice, project.speechRate, project.speechPitch],
+  );
+
+  const handleExportThumbnail = useCallback(() => {
+    const isVertical = project.aspectRatio === '9:16';
+    const w = isVertical ? 1080 : 1920;
+    const h = isVertical ? 1920 : 1080;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderFrame(ctx, project, currentTimeSec, w, h);
+    const safeName = (project.title || 'stickman-thumbnail').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}-thumbnail.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTtsNotice(`Exported ${w}×${h} PNG thumbnail.`);
+  }, [project, currentTimeSec]);
+
+  // Global keyboard shortcuts (Space, ArrowLeft/Right, Undo/Redo, S split, Delete)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (activeTab !== 'studio' || isEditable) return;
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+        return;
+      }
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        const step = e.shiftKey ? 2 : 0.5;
+        lastSceneTriggerRef.current = null;
+        setCurrentTimeSec((t) => Math.min(totalDuration, Number((t + step).toFixed(2))));
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const step = e.shiftKey ? 2 : 0.5;
+        lastSceneTriggerRef.current = null;
+        setCurrentTimeSec((t) => Math.max(0, Number((t - step).toFixed(2))));
+        return;
+      }
+      if (e.key.toLowerCase() === 's' && !mod && selectedSceneId) {
+        e.preventDefault();
+        handleSplitScene(selectedSceneId);
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSceneId && project.scenes.length > 1) {
+        e.preventDefault();
+        handleDeleteScene(selectedSceneId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeTab,
+    totalDuration,
+    selectedSceneId,
+    project.scenes.length,
+    handleUndo,
+    handleRedo,
+    handleSplitScene,
+    handleDeleteScene,
+  ]);
+
+  const handleDownloadSrt = useCallback(() => {
+    const safeName = (project.title || 'captions').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadTextFile(`${safeName}.srt`, formatSrt(project.scenes), 'application/x-subrip');
+  }, [project.title, project.scenes]);
+
+  const handleDownloadVtt = useCallback(() => {
+    const safeName = (project.title || 'captions').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    downloadTextFile(`${safeName}.vtt`, formatVtt(project.scenes), 'text/vtt');
+  }, [project.title, project.scenes]);
+
+  const handleUploadAsset = useCallback(
+    async (bucket: 'bgm' | 'sfx', file: File) => {
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+        const base64Data = btoa(binary);
+        const res = await fetch(`/api/assets/${bucket}/upload`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: file.name, base64Data }),
+        });
+        const data = (await res.json()) as { error?: string; asset?: { filename: string } };
+        if (!res.ok) throw new Error(data.error || 'Upload failed.');
+        await fetchAssets();
+        if (bucket === 'bgm' && data.asset?.filename) {
+          handleUpdateProject({ bgmTrack: data.asset.filename });
+        }
+        setTtsNotice(`Added ${file.name} to /assets/${bucket}.`);
+      } catch (err) {
+        setTtsError(err instanceof Error ? err.message : 'Asset upload failed.');
+      }
+    },
+    [fetchAssets, handleUpdateProject],
+  );
+
+  const handleStartRender = useCallback(
+    async (mode: 'preview20' | 'full') => {
+      setActiveTab('studio');
+      setIsPlaying(false);
+      setRenderError(null);
+      const controller = new AbortController();
+      renderAbortRef.current = controller;
+
+      try {
+        const finalStatus = await runLocalRender({
+          project,
+          mode,
+          totalDurationSec: totalDuration,
+          signal: controller.signal,
+          onProgress: (status) => setRenderJob(status),
+        });
+        if (finalStatus.phase === 'done') {
+          await fetchOutputs();
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Render failed.';
+        setRenderError(msg);
+        setRenderJob((prev) =>
+          prev ? { ...prev, phase: 'error', error: msg, message: 'Render failed.' } : null,
+        );
+      } finally {
+        renderAbortRef.current = null;
+      }
+    },
+    [project, totalDuration, fetchOutputs],
+  );
+
+  const handleCancelRender = useCallback(() => {
+    renderAbortRef.current?.abort();
+  }, []);
+
+  const captureStoryboardPng = useCallback(
+    async (scene: Scene): Promise<string> => {
+      await preloadVillageSceneAssets(scene);
+      const isVertical = project.aspectRatio === '9:16';
+      const w = isVertical ? 1080 : 1920;
+      const h = isVertical ? 1920 : 1080;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      renderAnimeStoryboardCard(ctx, project, scene, w, h);
+      return canvas.toDataURL('image/png');
+    },
+    [project],
+  );
+
+  const generateClipForScene = useCallback(
+    async (scene: Scene, sceneIndex: number) => {
+      const prompt = compileVillageVisualPrompt(project, scene, villageCharacters);
+      const storyboardPngDataUrl = await captureStoryboardPng(scene);
+      const res = await fetch('/api/ai-video/generate-clip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectTitle: project.title,
+          sceneIndex,
+          sceneId: scene.id,
+          prompt,
+          aspectRatio: project.aspectRatio,
+          durationSec: scene.durationSec,
+          cameraShot: scene.cameraShot || 'medium shot',
+          storyboardPngDataUrl,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        provider?: VideoProviderMeta['provider'];
+        clipFilename?: string;
+        clipUrl?: string;
+      };
+      if (!res.ok || !data.clipUrl || !data.clipFilename) {
+        throw new Error(data.error || 'Clip generation failed.');
+      }
+      setProject((prev) => ({
+        ...prev,
+        scenes: prev.scenes.map((s) =>
+          s.id === scene.id
+            ? {
+                ...s,
+                clipUrl: data.clipUrl,
+                clipFilename: data.clipFilename,
+                clipProvider: data.provider || 'mock',
+                clipStatus: 'ready',
+                clipError: undefined,
+              }
+            : s,
+        ),
+      }));
+      return data;
+    },
+    [project, villageCharacters, captureStoryboardPng],
+  );
+
+  const handleGenerateSceneClip = useCallback(
+    async (sceneId: string) => {
+      const idx = project.scenes.findIndex((s) => s.id === sceneId);
+      if (idx < 0) return;
+      const scene = project.scenes[idx];
+      setAiVideoError(null);
+      setAiVideoNotice(null);
+      setGeneratingClipSceneId(sceneId);
+      setProject((prev) => ({
+        ...prev,
+        scenes: prev.scenes.map((s) =>
+          s.id === sceneId ? { ...s, clipStatus: 'generating', clipError: undefined } : s,
+        ),
+      }));
+      try {
+        const res = await generateClipForScene(scene, idx);
+        setAiVideoNotice(`Generated clip for Scene ${idx + 1} (${res.provider || 'mock'}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Clip generation failed.';
+        setAiVideoError(msg);
+        setProject((prev) => ({
+          ...prev,
+          scenes: prev.scenes.map((s) =>
+            s.id === sceneId ? { ...s, clipStatus: 'error', clipError: msg } : s,
+          ),
+        }));
+      } finally {
+        setGeneratingClipSceneId(null);
+      }
+    },
+    [project.scenes, generateClipForScene],
+  );
+
+  const handleGenerateAllClips = useCallback(async () => {
+    setAiVideoError(null);
+    setAiVideoNotice(null);
+    setIsGeneratingClips(true);
+    try {
+      let count = 0;
+      for (let i = 0; i < project.scenes.length; i++) {
+        setGeneratingClipSceneId(project.scenes[i].id);
+        await generateClipForScene(project.scenes[i], i);
+        count++;
+      }
+      setAiVideoNotice(`Generated ${count} clip(s) into /outputs/${(project.title || 'anime-stickman').toLowerCase().replace(/[^a-z0-9-]+/g, '-')}/clips/.`);
+    } catch (err) {
+      setAiVideoError(err instanceof Error ? err.message : 'Batch clip generation failed.');
+    } finally {
+      setGeneratingClipSceneId(null);
+      setIsGeneratingClips(false);
+    }
+  }, [project.scenes, project.title, generateClipForScene]);
+
+  const handleAssembleAiVideo = useCallback(async () => {
+    setAiVideoError(null);
+    setAiVideoNotice(null);
+    setIsAssemblingVideo(true);
+    try {
+      const res = await fetch('/api/ai-video/assemble', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: project.title,
+          aspectRatio: project.aspectRatio,
+          scenes: project.scenes,
+          captionsEnabled: project.captionsEnabled,
+          captionConfig: project.captionConfig,
+          bgmTrack: project.bgmTrack,
+          bgmVolume: project.bgmVolume,
+          autoDucking: project.autoDucking,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        filename?: string;
+        videoUrl?: string;
+        srtUrl?: string;
+        vttUrl?: string;
+      };
+      if (!res.ok || !data.filename) {
+        throw new Error(data.error || 'FFmpeg assembly failed.');
+      }
+      await fetchOutputs();
+      setAiVideoNotice(`Stitched final 1080p MP4: ${data.filename}`);
+      setRenderJob({
+        id: `ai-${Date.now()}`,
+        mode: 'full',
+        phase: 'done',
+        currentFrame: 1,
+        totalFrames: 1,
+        percent: 100,
+        message: 'Assembled Anime-Stickman MP4',
+        outputFilename: data.filename,
+        outputUrl: data.videoUrl,
+        srtUrl: data.srtUrl,
+        vttUrl: data.vttUrl,
+      });
+    } catch (err) {
+      setAiVideoError(err instanceof Error ? err.message : 'FFmpeg assembly failed.');
+    } finally {
+      setIsAssemblingVideo(false);
+    }
+  }, [project, fetchOutputs]);
+
+  const handleDeleteOutput = useCallback(
+    async (filename: string) => {
+      try {
+        const res = await fetch(`/api/outputs/${encodeURIComponent(filename)}`, {
+          method: 'DELETE',
+        });
+        if (res.ok) await fetchOutputs();
+      } catch {
+        // ignore
+      }
+    },
+    [fetchOutputs],
+  );
+
+  const handleToggleCastId = useCallback(
+    (charId: string) => {
+      commitProject((prev) => {
+        const cur = prev.selectedCastIds || ['messenger', 'baker', 'village-elder'];
+        const next = cur.includes(charId) ? cur.filter((id) => id !== charId) : [...cur, charId];
+        return { ...prev, selectedCastIds: next };
+      }, true);
+    },
+    [commitProject],
+  );
+
+  const handleCreateCharacter = useCallback(async (payload: Partial<VillageCharacter>) => {
+    const res = await fetch('/api/characters', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as { error?: string; library?: { characters: VillageCharacter[] } };
+    if (!res.ok) throw new Error(data.error || 'Could not create character.');
+    const chars = data.library?.characters || [];
+    setVillageCharacters(chars);
+    setRendererVillageLibrary(chars);
+  }, []);
+
+  const handleUpdateCharacter = useCallback(async (id: string, payload: Partial<VillageCharacter>) => {
+    const res = await fetch(`/api/characters/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as { error?: string; library?: { characters: VillageCharacter[] } };
+    if (!res.ok) throw new Error(data.error || 'Could not update character.');
+    const chars = data.library?.characters || [];
+    setVillageCharacters(chars);
+    setRendererVillageLibrary(chars);
+  }, []);
+
+  const handleDuplicateCharacter = useCallback(async (id: string) => {
+    const res = await fetch(`/api/characters/${encodeURIComponent(id)}/duplicate`, { method: 'POST' });
+    const data = (await res.json()) as { error?: string; library?: { characters: VillageCharacter[] } };
+    if (!res.ok) throw new Error(data.error || 'Could not duplicate character.');
+    const chars = data.library?.characters || [];
+    setVillageCharacters(chars);
+    setRendererVillageLibrary(chars);
+  }, []);
+
+  const handleDeleteCharacter = useCallback(async (id: string) => {
+    const res = await fetch(`/api/characters/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const data = (await res.json()) as { error?: string; library?: { characters: VillageCharacter[] } };
+    if (!res.ok) throw new Error(data.error || 'Could not delete character.');
+    const chars = data.library?.characters || [];
+    setVillageCharacters(chars);
+    setRendererVillageLibrary(chars);
+  }, []);
+
+  const handleUploadCharacterRef = useCallback(async (id: string, file: File) => {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    const base64Data = btoa(binary);
+    const res = await fetch(`/api/characters/${encodeURIComponent(id)}/reference`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, base64Data }),
+    });
+    const data = (await res.json()) as { error?: string; library?: { characters: VillageCharacter[] } };
+    if (!res.ok) throw new Error(data.error || 'Could not upload reference image.');
+    const chars = data.library?.characters || [];
+    setVillageCharacters(chars);
+    setRendererVillageLibrary(chars);
+  }, []);
+
+  const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
+  const activeCastCount = (project.selectedCastIds || ['messenger', 'baker', 'village-elder']).length;
+
+  return (
+    <div className="min-h-screen lg:h-screen flex flex-col bg-[#0E1013] text-[#ECEFF4] overflow-x-hidden lg:overflow-hidden">
+      <TopBar
+        activeTab={activeTab}
+        castCount={activeCastCount}
+        onTabChange={setActiveTab}
+        onOpenCharacters={() => setCharactersDrawerOpen(true)}
+        onPrimaryRender={() => handleStartRender('full')}
+        isRendering={isRendering}
+      />
+
+      {activeTab === 'studio' && (
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+          <ScriptPanel
+            project={project}
+            doctor={doctor}
+            videoProvider={videoProvider}
+            villageCharacters={villageCharacters}
+            isGenerating={isGeneratingStoryboard}
+            storyboardError={storyboardError}
+            storyboardNotice={storyboardNotice}
+            onUpdateProject={handleUpdateProject}
+            onOpenCharacters={() => setCharactersDrawerOpen(true)}
+            onLoadTemplate={handleLoadTemplate}
+            onGenerateStoryboard={handleGenerateStoryboard}
+            onSplitManually={handleSplitManually}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+          />
+
+          <StageAndTimeline
+            project={project}
+            villageCharacters={villageCharacters}
+            currentTimeSec={currentTimeSec}
+            selectedSceneId={selectedSceneId}
+            isPlaying={isPlaying}
+            loopSelectedScene={loopSelectedScene}
+            browserSpeechPreview={browserSpeechPreview}
+            sfxAssets={assets.sfx}
+            availableVoices={availableVoices}
+            synthesizingSceneId={synthesizingSceneId}
+            generatingClipSceneId={generatingClipSceneId}
+            canUndo={historyPast.length > 0}
+            canRedo={historyFuture.length > 0}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            onSeek={(t) => {
+              lastSceneTriggerRef.current = null;
+              setCurrentTimeSec(t);
+            }}
+            onTogglePlay={() => {
+              if (!isPlaying && loopSelectedScene && selectedBounds) {
+                if (currentTimeSec < selectedBounds.start || currentTimeSec >= selectedBounds.end) {
+                  setCurrentTimeSec(selectedBounds.start);
+                }
+              }
+              setIsPlaying((p) => !p);
+            }}
+            onToggleLoopScene={() => setLoopSelectedScene((v) => !v)}
+            onToggleBrowserSpeech={() => setBrowserSpeechPreview((v) => !v)}
+            onSelectScene={setSelectedSceneId}
+            onUpdateScene={handleUpdateScene}
+            onAddScene={handleAddScene}
+            onDuplicateScene={handleDuplicateScene}
+            onSplitScene={handleSplitScene}
+            onRegenerateSceneVoice={handleRegenerateSceneVoice}
+            onGenerateSceneClip={handleGenerateSceneClip}
+            onDeleteScene={handleDeleteScene}
+            onMoveScene={handleMoveScene}
+            onReorderScene={handleReorderScene}
+          />
+
+          <AudioExportPanel
+            project={project}
+            assets={assets}
+            availableVoices={availableVoices}
+            isSynthesizing={isSynthesizingTts}
+            isPreviewingVoice={isPreviewingVoice}
+            ttsError={ttsError}
+            ttsNotice={ttsNotice}
+            renderJob={renderJob}
+            renderError={renderError}
+            videoProvider={videoProvider}
+            isGeneratingClips={isGeneratingClips}
+            isAssemblingVideo={isAssemblingVideo}
+            aiVideoNotice={aiVideoNotice}
+            aiVideoError={aiVideoError}
+            onUpdateProject={handleUpdateProject}
+            onChangeVoiceLocale={handleChangeVoiceLocale}
+            onPreviewVoice={handlePreviewVoice}
+            onGenerateVoiceover={handleGenerateVoiceover}
+            onDownloadSrt={handleDownloadSrt}
+            onDownloadVtt={handleDownloadVtt}
+            onRefreshAssets={fetchAssets}
+            onUploadAsset={handleUploadAsset}
+            onStartRender={handleStartRender}
+            onGenerateAllClips={handleGenerateAllClips}
+            onAssembleAiVideo={handleAssembleAiVideo}
+            onExportThumbnail={handleExportThumbnail}
+            onCancelRender={handleCancelRender}
+            onOpenRenders={() => {
+              fetchOutputs();
+              setActiveTab('renders');
+            }}
+          />
+        </div>
+      )}
+
+      {activeTab === 'characters' && <CharactersGalleryView />}
+
+      {activeTab === 'renders' && (
+        <RendersView
+          outputs={outputs}
+          isLoading={outputsLoading}
+          onRefresh={fetchOutputs}
+          onDelete={handleDeleteOutput}
+          onBackToStudio={() => setActiveTab('studio')}
+        />
+      )}
+
+      {activeTab === 'setup' && (
+        <SetupView doctor={doctor} isLoading={doctorLoading} onRefresh={fetchDoctor} />
+      )}
+
+      <CharacterLibraryDrawer
+        open={charactersDrawerOpen}
+        characters={villageCharacters}
+        selectedCastIds={project.selectedCastIds || ['messenger', 'baker', 'village-elder']}
+        onClose={() => setCharactersDrawerOpen(false)}
+        onToggleCastId={handleToggleCastId}
+        onCreateCharacter={handleCreateCharacter}
+        onUpdateCharacter={handleUpdateCharacter}
+        onDuplicateCharacter={handleDuplicateCharacter}
+        onDeleteCharacter={handleDeleteCharacter}
+        onUploadReference={handleUploadCharacterRef}
+      />
+    </div>
+  );
+}
