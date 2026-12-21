@@ -42,8 +42,10 @@ import type {
 import {
   BUILTIN_SFX_CUES,
   CAMERA_MOVES,
+  CAPTION_BACKDROP_STYLES,
   CHARACTER_COLORS,
   createEvenlySpacedCharacters,
+  DEFAULT_CAPTION_CONFIG,
   EDGE_TTS_VOICES,
   SCENE_PROPS,
   SCENE_TRANSITIONS,
@@ -67,7 +69,9 @@ interface StageAndTimelineProps {
   loopSelectedScene: boolean;
   browserSpeechPreview: boolean;
   sfxAssets: LocalAudioAsset[];
+  backgroundAssets?: LocalAudioAsset[];
   availableVoices: Array<{ id: string; label: string; locale: string }>;
+  onUpdateProject?: (patch: Partial<Project>) => void;
   synthesizingSceneId: string | null;
   regeneratingSceneId: string | null;
   generatingClipSceneId: string | null;
@@ -101,7 +105,9 @@ export function StageAndTimeline({
   loopSelectedScene,
   browserSpeechPreview,
   sfxAssets,
+  backgroundAssets = [],
   availableVoices,
+  onUpdateProject,
   synthesizingSceneId,
   regeneratingSceneId,
   generatingClipSceneId,
@@ -328,7 +334,41 @@ export function StageAndTimeline({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onUpdateProject && (
+              <div
+                className="flex items-center gap-0.5 p-0.5 bg-[#14171C] border border-[#262B34] rounded-md"
+                role="group"
+                aria-label="Caption backdrop style"
+              >
+                {CAPTION_BACKDROP_STYLES.map((opt) => {
+                  const current = project.captionConfig?.backdropStyle || 'dark-pill';
+                  const active = current === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.description}
+                      onClick={() =>
+                        onUpdateProject({
+                          captionConfig: {
+                            ...(project.captionConfig || DEFAULT_CAPTION_CONFIG),
+                            backdropStyle: opt.id,
+                          },
+                        })
+                      }
+                      className={`px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#E5A00D]/20 text-[#F2B632]'
+                          : 'text-[#949DA9] hover:text-[#ECEFF4]'
+                      }`}
+                    >
+                      {opt.id === 'gradient-scrim' ? 'Scrim' : opt.id === 'ink-outline' ? 'Outline' : 'Dark Pill'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <button
               type="button"
               onClick={onToggleLoopScene}
@@ -1284,26 +1324,43 @@ export function StageAndTimeline({
               <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
                 <div className="md:col-span-3 space-y-1">
                   <label htmlFor="scene-setting" className="block text-[11px] font-medium text-[#949DA9]">
-                    Village Setting
+                    Background / Setting
                   </label>
                   <select
                     id="scene-setting"
-                    value={selectedScene.setting || 'coastal_alley'}
+                    value={selectedScene.customBackground ? `bg:${selectedScene.customBackground}` : (selectedScene.setting || 'coastal_alley')}
                     onChange={(e) => {
-                      const nextSetting = e.target.value as VillageSettingId;
-                      const meta = VILLAGE_SETTINGS.find((s) => s.id === nextSetting);
-                      onUpdateScene(selectedScene.id, {
-                        setting: nextSetting,
-                        sfxPrompt: selectedScene.sfxPrompt || meta?.defaultSfx || '',
-                      });
+                      const val = e.target.value;
+                      if (val.startsWith('bg:')) {
+                        onUpdateScene(selectedScene.id, { customBackground: val.slice(3) });
+                      } else {
+                        const nextSetting = val as VillageSettingId;
+                        const meta = VILLAGE_SETTINGS.find((s) => s.id === nextSetting);
+                        onUpdateScene(selectedScene.id, {
+                          setting: nextSetting,
+                          customBackground: undefined,
+                          sfxPrompt: selectedScene.sfxPrompt || meta?.defaultSfx || '',
+                        });
+                      }
                     }}
                     className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
                   >
-                    {VILLAGE_SETTINGS.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.label}
-                      </option>
-                    ))}
+                    <optgroup label="Built-in Village Settings">
+                      {VILLAGE_SETTINGS.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {backgroundAssets.length > 0 && (
+                      <optgroup label="Uploaded /assets/backgrounds">
+                        {backgroundAssets.map((bg) => (
+                          <option key={bg.filename} value={`bg:${bg.filename}`}>
+                            {bg.filename}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
 

@@ -7,6 +7,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   ALLOWED_AUDIO_EXTENSIONS,
+  ALLOWED_IMAGE_EXTENSIONS,
   ASSETS_BACKGROUNDS_DIR,
   ASSETS_BGM_DIR,
   ASSETS_CHARACTERS_DIR,
@@ -88,6 +89,23 @@ function listAudioBucket(dir: string, bucket: 'bgm' | 'sfx'): LocalAudioAsset[] 
         filename,
         sizeBytes: stat.size,
         url: `/api/assets/${bucket}/${encodeURIComponent(filename)}`,
+      };
+    });
+}
+
+function listBackgroundBucket(): LocalAudioAsset[] {
+  if (!fs.existsSync(ASSETS_BACKGROUNDS_DIR)) return [];
+  return fs
+    .readdirSync(ASSETS_BACKGROUNDS_DIR)
+    .filter((f) => ALLOWED_IMAGE_EXTENSIONS.has(path.extname(f).toLowerCase()))
+    .sort()
+    .map((filename) => {
+      const full = path.join(ASSETS_BACKGROUNDS_DIR, filename);
+      const stat = fs.statSync(full);
+      return {
+        filename,
+        sizeBytes: stat.size,
+        url: `/api/assets/backgrounds/${encodeURIComponent(filename)}`,
       };
     });
 }
@@ -304,8 +322,50 @@ app.get('/api/assets/backgrounds/:filename', (req, res) => {
     res.status(404).json({ error: 'Background image not found.' });
     return;
   }
+  const ext = path.extname(filePath).toLowerCase();
+  const mime =
+    ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
   res.setHeader('Cache-Control', 'public, max-age=3600');
-  sendFileWithRange(req, res, filePath, 'image/png');
+  sendFileWithRange(req, res, filePath, mime);
+});
+
+app.post('/api/assets/backgrounds/upload', (req, res) => {
+  const { filename, base64Data } = req.body || {};
+  if (typeof filename !== 'string' || typeof base64Data !== 'string') {
+    res.status(400).json({ error: 'Missing filename or image data.' });
+    return;
+  }
+  const safeName = sanitizeFilename(filename);
+  const ext = path.extname(safeName).toLowerCase();
+  if (!ALLOWED_IMAGE_EXTENSIONS.has(ext)) {
+    res.status(400).json({ error: 'Supported background formats: .png, .jpg, .jpeg, .webp' });
+    return;
+  }
+  const target = safeResolveInside(ASSETS_BACKGROUNDS_DIR, safeName);
+  if (!target) {
+    res.status(400).json({ error: 'Invalid filename.' });
+    return;
+  }
+  const cleaned = base64Data.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+  const buf = Buffer.from(cleaned, 'base64');
+  if (buf.length === 0) {
+    res.status(400).json({ error: 'Empty image payload.' });
+    return;
+  }
+  if (buf.length > 15 * 1024 * 1024) {
+    res.status(400).json({ error: 'Background image exceeds 15 MB upload limit.' });
+    return;
+  }
+  fs.mkdirSync(ASSETS_BACKGROUNDS_DIR, { recursive: true });
+  fs.writeFileSync(target, buf);
+  res.json({
+    ok: true,
+    asset: {
+      filename: safeName,
+      sizeBytes: buf.length,
+      url: `/api/assets/backgrounds/${encodeURIComponent(safeName)}`,
+    },
+  });
 });
 
 // ── Microsoft Edge TTS synthesis with word timestamps ────────────────────────
@@ -367,6 +427,7 @@ app.get('/api/assets', (_req, res) => {
   res.json({
     bgm: listAudioBucket(ASSETS_BGM_DIR, 'bgm'),
     sfx: listAudioBucket(ASSETS_SFX_DIR, 'sfx'),
+    backgrounds: listBackgroundBucket(),
   });
 });
 
@@ -413,10 +474,15 @@ app.post('/api/assets/:bucket/upload', (req, res) => {
   }
   const cleaned = base64Data.replace(/^data:audio\/[a-zA-Z0-9.+-]+;base64,/, '');
   const buf = Buffer.from(cleaned, 'base64');
+  if (buf.length === 0) {
+    res.status(400).json({ error: 'Empty audio payload.' });
+    return;
+  }
   if (buf.length > 25 * 1024 * 1024) {
     res.status(400).json({ error: 'Audio file exceeds 25 MB upload limit.' });
     return;
   }
+  fs.mkdirSync(baseDir, { recursive: true });
   fs.writeFileSync(target, buf);
   res.json({
     ok: true,
@@ -525,6 +591,7 @@ app.post('/api/ai-video/assemble', async (req, res) => {
       bgmTrack = null,
       bgmVolume = 0.22,
       autoDucking = true,
+      overlayPngs,
     } = req.body || {};
 
     if (!Array.isArray(scenes) || scenes.length === 0) {
@@ -541,6 +608,7 @@ app.post('/api/ai-video/assemble', async (req, res) => {
       bgmTrack: typeof bgmTrack === 'string' && bgmTrack.trim() ? bgmTrack.trim() : null,
       bgmVolume: Number.isFinite(Number(bgmVolume)) ? Number(bgmVolume) : 0.22,
       autoDucking: Boolean(autoDucking),
+      overlayPngs: Array.isArray(overlayPngs) ? overlayPngs : undefined,
     });
     res.json(result);
   } catch (err) {

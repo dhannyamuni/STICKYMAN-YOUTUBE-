@@ -207,6 +207,12 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     message: 'Mixing audio & encoding H.264 1080p MP4 via FFmpeg...',
   };
 
+  let mp4Path = '';
+  let partMp4Path = '';
+  let srtPath = '';
+  let vttPath = '';
+  let metaPath = '';
+
   try {
     fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
     const slug = sanitizeFilename(session.title.toLowerCase().replace(/\s+/g, '-')).slice(0, 32) || 'stickman';
@@ -217,10 +223,11 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     const vttFilename = `${baseName}.vtt`;
     const metaFilename = `${baseName}.json`;
 
-    const mp4Path = path.join(OUTPUTS_DIR, mp4Filename);
-    const srtPath = path.join(OUTPUTS_DIR, srtFilename);
-    const vttPath = path.join(OUTPUTS_DIR, vttFilename);
-    const metaPath = path.join(OUTPUTS_DIR, metaFilename);
+    mp4Path = path.join(OUTPUTS_DIR, mp4Filename);
+    partMp4Path = path.join(OUTPUTS_DIR, `${baseName}.part.mp4`);
+    srtPath = path.join(OUTPUTS_DIR, srtFilename);
+    vttPath = path.join(OUTPUTS_DIR, vttFilename);
+    metaPath = path.join(OUTPUTS_DIR, metaFilename);
 
     // Save companion subtitles capped to rendered duration
     let acc = 0;
@@ -377,10 +384,11 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       '160k',
       '-movflags',
       '+faststart',
-      mp4Path,
+      partMp4Path,
     );
 
     await runFfmpeg(args);
+    fs.renameSync(partMp4Path, mp4Path);
 
     const record: Omit<OutputRecord, 'sizeBytes'> = {
       filename: mp4Filename,
@@ -417,6 +425,13 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
 
     return toPublicStatus(session);
   } catch (err) {
+    for (const partial of [partMp4Path, mp4Path, srtPath, vttPath, metaPath]) {
+      try {
+        if (partial && fs.existsSync(partial)) fs.unlinkSync(partial);
+      } catch {
+        // ignore
+      }
+    }
     session.status = {
       ...session.status,
       phase: 'error',
@@ -435,7 +450,10 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
 export function listOutputs(): OutputRecord[] {
   if (!fs.existsSync(OUTPUTS_DIR)) return [];
   const entries = fs.readdirSync(OUTPUTS_DIR);
-  const mp4s = entries.filter((f) => f.toLowerCase().endsWith('.mp4'));
+  const mp4s = entries.filter((f) => {
+    const low = f.toLowerCase();
+    return low.endsWith('.mp4') && !low.endsWith('.part.mp4');
+  });
 
   const records: OutputRecord[] = mp4s.map((mp4) => {
     const mp4Path = path.join(OUTPUTS_DIR, mp4);

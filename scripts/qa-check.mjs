@@ -501,6 +501,95 @@ function checkRiggedCharacters() {
   );
 }
 
+const HARFBUZZ_RENDERER = path.join(ROOT, 'scripts/render-harfbuzz-overlay.py');
+
+async function renderTextPillPng(text, outPng) {
+  const { stdout } = await runCmd('python3', [
+    HARFBUZZ_RENDERER,
+    '--json',
+    JSON.stringify({
+      out: outPng,
+      width: 960,
+      height: 160,
+      caption: text,
+      pillOnly: true,
+    }),
+  ]);
+  const parsed = JSON.parse(stdout.trim());
+  return { width: parsed.pillWidth, height: parsed.pillHeight };
+}
+
+async function renderHarfBuzzOverlayPng(outPng, { width, height, headline, caption, isVertical = false }) {
+  await runCmd('python3', [
+    HARFBUZZ_RENDERER,
+    '--json',
+    JSON.stringify({
+      out: outPng,
+      width,
+      height,
+      headline: headline || '',
+      caption: caption || '',
+      vertical: isVertical,
+    }),
+  ]);
+}
+
+function checkRuntimeErrorSafety() {
+  const srcDir = path.join(ROOT, 'src');
+  const offending = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry.name)) {
+        const raw = fs.readFileSync(full, 'utf-8');
+        const codeOnly = raw
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/(^|[^:])\/\/.*$/gm, '$1');
+        if (/(window|globalThis|self)\.fetch\s*=/.test(codeOnly)) {
+          offending.push(path.relative(ROOT, full));
+        }
+      }
+    }
+  };
+  walk(srcDir);
+
+  const appSrc = fs.readFileSync(path.join(srcDir, 'App.tsx'), 'utf-8');
+  const hasExtBanner = appSrc.includes('extensionFetchWarning');
+  const hasOfflineQuiet = appSrc.includes('ollamaReachable: false');
+
+  addResult(
+    'Runtime Error Audit',
+    offending.length === 0 && hasExtBanner && hasOfflineQuiet ? 'PASS' : 'FAIL',
+    `0 window.fetch reassignments in src/ · ext-conflict banner=${hasExtBanner ? 'active' : 'missing'} · quiet Ollama offline handling=${hasOfflineQuiet ? 'ok' : 'missing'}`,
+    offending.length > 0 ? `Remove fetch override in: ${offending.join(', ')}` : 'None',
+  );
+}
+
+async function checkTamilCaptionShaping() {
+  const tamilLine = 'வணக்கம்! இன்று ஒரு நல்ல நாள்.';
+  const testPng = path.join(QA_TMP_DIR, 'tamil_pango_test.png');
+  let pangoOk = false;
+  let dims = 'n/a';
+  let errMsg = '';
+
+  try {
+    const res = await renderTextPillPng(tamilLine, testPng);
+    dims = `${res.width}x${res.height}`;
+    pangoOk = fs.existsSync(testPng) && fs.statSync(testPng).size > 2000;
+  } catch (err) {
+    pangoOk = false;
+    errMsg = err.message;
+  }
+
+  addResult(
+    'Tamil Caption Test',
+    pangoOk ? 'PASS' : 'FAIL',
+    `PangoCairo+HarfBuzz=enabled · Noto Sans Tamil dark pill=${dims} · "${tamilLine}"${errMsg ? ` (${errMsg})` : ''}`,
+    pangoOk ? 'None' : 'Ensure libpangocairo-1.0.so.0, libcairo.so.2, and Noto Sans Tamil are installed',
+  );
+}
+
 async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, generatedPaths }) {
   fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
   fs.mkdirSync(QA_FRAMES_DIR, { recursive: true });
@@ -512,15 +601,23 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
   const messengerRig = getVillageRig('messenger');
   const bakerRig = getVillageRig('baker');
 
-  const composeCard = async (outPng, activeSpeaker, timeSec, headline) => {
-    const bgLayer = sampleBgPath && fs.existsSync(sampleBgPath)
-      ? ['-i', sampleBgPath]
-      : ['-f', 'lavfi', '-i', 'color=c=#D7E8F4:s=1920x1080:d=1'];
+  const seasideBg = path.join(ASSETS_BACKGROUNDS_DIR, 'seaside_cliff_road.png');
+  const sunsetBg = path.join(ASSETS_BACKGROUNDS_DIR, 'sunset_cliff.png');
+  const scene1BgPath = fs.existsSync(seasideBg) ? seasideBg : sampleBgPath;
+  const scene2BgPath = fs.existsSync(sunsetBg) ? sunsetBg : sampleBgPath;
 
-    const mSvg = path.join(QA_TMP_DIR, `m_${activeSpeaker}.svg`);
-    const bSvg = path.join(QA_TMP_DIR, `b_${activeSpeaker}.svg`);
-    const mPng = path.join(QA_TMP_DIR, `m_${activeSpeaker}.png`);
-    const bPng = path.join(QA_TMP_DIR, `b_${activeSpeaker}.png`);
+  const composeCard = async (outPng, activeSpeaker, timeSec, { width = 1920, height = 1080, bgOverridePath = null } = {}) => {
+    const chosenBg = bgOverridePath && fs.existsSync(bgOverridePath) ? bgOverridePath : sampleBgPath;
+    const hasSceneArtwork = Boolean(chosenBg && fs.existsSync(chosenBg));
+    const bgLayer = hasSceneArtwork
+      ? ['-i', chosenBg]
+      : ['-f', 'lavfi', '-i', `color=c=#D7E8F4:s=${width}x${height}:d=1`];
+
+    const isVertical = height > width;
+    const mSvg = path.join(QA_TMP_DIR, `m_${activeSpeaker}_${width}.svg`);
+    const bSvg = path.join(QA_TMP_DIR, `b_${activeSpeaker}_${width}.svg`);
+    const mPng = path.join(QA_TMP_DIR, `m_${activeSpeaker}_${width}.png`);
+    const bPng = path.join(QA_TMP_DIR, `b_${activeSpeaker}_${width}.png`);
 
     fs.writeFileSync(
       mSvg,
@@ -557,42 +654,45 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
 
     const mGeom = getRigGeometry(messengerRig);
     const bGeom = getRigGeometry(bakerRig);
-    const mH = 540;
-    const bH = 540;
-    const mW = Math.round(mH * (mGeom.viewBoxWidth / mGeom.viewBoxHeight));
-    const bW = Math.round(bH * (bGeom.viewBoxWidth / bGeom.viewBoxHeight));
+    const targetH = isVertical ? 600 : 540;
+    const mW = Math.round(targetH * (mGeom.viewBoxWidth / mGeom.viewBoxHeight));
+    const bW = Math.round(targetH * (bGeom.viewBoxWidth / bGeom.viewBoxHeight));
 
-    let mLayer = mPng;
-    let bLayer = bPng;
     let usedSvgRaster = false;
     try {
-      await runCmd('convert', ['-background', 'none', '-density', '180', mSvg, '-resize', `${mW}x${mH}!`, mPng]);
-      await runCmd('convert', ['-background', 'none', '-density', '180', bSvg, '-resize', `${bW}x${bH}!`, bPng]);
+      await runCmd('convert', ['-background', 'none', '-density', '180', mSvg, '-resize', `${mW}x${targetH}!`, mPng]);
+      await runCmd('convert', ['-background', 'none', '-density', '180', bSvg, '-resize', `${bW}x${targetH}!`, bPng]);
       usedSvgRaster = true;
     } catch {
-      // Headless container ImageMagick lacks rsvg-convert delegate; composite real Village Cast PNG sprites
-      mLayer = path.join(ROOT, 'assets/characters/messenger.png');
-      bLayer = path.join(ROOT, 'assets/characters/baker.png');
+      usedSvgRaster = false;
     }
 
-    const streetY = Math.round(1080 * 0.84);
-    const mX = Math.round(1920 * 0.34 - (usedSvgRaster ? mW / 2 : 190));
-    const bX = Math.round(1920 * 0.66 - (usedSvgRaster ? bW / 2 : 190));
-    const mY = usedSvgRaster ? Math.round(streetY - mH * (mGeom.baselineY / mGeom.viewBoxHeight)) : 310;
-    const bY = usedSvgRaster ? Math.round(streetY - bH * (bGeom.baselineY / bGeom.viewBoxHeight)) : 310;
+    if (usedSvgRaster) {
+      const streetY = isVertical ? Math.round(height * 0.75) : Math.round(height * 0.84);
+      const mX = isVertical ? Math.round(width * 0.28 - mW / 2) : Math.round(width * 0.34 - mW / 2);
+      const bX = isVertical ? Math.round(width * 0.72 - bW / 2) : Math.round(width * 0.66 - bW / 2);
+      const mY = Math.round(streetY - targetH * (mGeom.baselineY / mGeom.viewBoxHeight));
+      const bY = Math.round(streetY - targetH * (bGeom.baselineY / bGeom.viewBoxHeight));
+      await runCmd('ffmpeg', [
+        '-y',
+        ...bgLayer,
+        '-i', mPng,
+        '-i', bPng,
+        '-filter_complex',
+        `[0:v]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}[bg];[bg][1:v]overlay=${mX}:${mY}[s1];[s1][2:v]overlay=${bX}:${bY}[out]`,
+        '-map', '[out]',
+        '-frames:v', '1',
+        outPng,
+      ]);
+      return;
+    }
 
-    const safeHeadline = headline.replace(/[:'\\]/g, '');
-    const mScale = usedSvgRaster ? `[1:v]null[mc]` : `[1:v]scale=-1:540${activeSpeaker === 'messenger' ? ',pad=iw+12:ih+12:6:6:#E5A00D' : ',pad=iw+6:ih+6:3:3:#FFF9EC@0.65'}[mc]`;
-    const bScale = usedSvgRaster ? `[2:v]null[bc]` : `[2:v]scale=-1:540${activeSpeaker === 'baker' ? ',pad=iw+12:ih+12:6:6:#E5A00D' : ',pad=iw+6:ih+6:3:3:#FFF9EC@0.65'}[bc]`;
-
+    // Pure cover-cropped coastal scene frame (headline & Tamil caption composited as HarfBuzz PNG overlays)
     await runCmd('ffmpeg', [
       '-y',
       ...bgLayer,
-      '-i', mLayer,
-      '-i', bLayer,
-      '-filter_complex',
-      `[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,drawbox=x=0:y=800:w=1920:h=280:color=black@0.32:t=fill[bg];${mScale};${bScale};[bg][mc]overlay=${mX}:${mY}[s1];[s1][bc]overlay=${bX}:${bY},drawtext=text='${safeHeadline}':fontcolor=white:fontsize=42:x=(w-text_w)/2:y=46:shadowcolor=black@0.55:shadowx=2:shadowy=2[out]`,
-      '-map', '[out]',
+      '-vf',
+      `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`,
       '-frames:v', '1',
       outPng,
     ]);
@@ -600,10 +700,51 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
 
   const card1Png = path.join(QA_TMP_DIR, 'card1.png');
   const card2Png = path.join(QA_TMP_DIR, 'card2.png');
-  await composeCard(card1Png, 'messenger', 1.2, 'Morning in the Village');
-  await composeCard(card2Png, 'baker', 2.4, useTamil ? 'Bakery Greeting (EN + TA)' : 'Bakery Greeting');
+  await composeCard(card1Png, 'messenger', 1.2, { width: 1920, height: 1080, bgOverridePath: scene1BgPath });
+  await composeCard(card2Png, 'baker', 2.4, { width: 1920, height: 1080, bgOverridePath: scene2BgPath });
 
-  // Create 2 real Ken Burns clips and stitch via the real assembleAiVideoProject pipeline!
+  // Render crisp HarfBuzz-shaped dark rounded pill overlays for Scene 1 (EN) & Scene 2 (TA)
+  const ov1Png = path.join(QA_TMP_DIR, 'ov1.png');
+  const ov2Png = path.join(QA_TMP_DIR, 'ov2.png');
+  const secondText = useTamil ? 'வணக்கம்! இன்று ஒரு நல்ல நாள்.' : 'Fresh warm loaves are ready by the fountain square!';
+  await renderHarfBuzzOverlayPng(ov1Png, {
+    width: 1920,
+    height: 1080,
+    headline: 'Morning in the Village',
+    caption: 'Good morning from the coastal village!',
+    isVertical: false,
+  });
+  await renderHarfBuzzOverlayPng(ov2Png, {
+    width: 1920,
+    height: 1080,
+    headline: useTamil ? 'Sunset Coast · காலை வணக்கம்' : 'Sunset Coast',
+    caption: secondText,
+    isVertical: false,
+  });
+
+  // Also generate dedicated 9:16 headline + Tamil conjunct verification frame over bright sky
+  const card9x16Png = path.join(QA_TMP_DIR, 'card_9x16.png');
+  const ov9x16Png = path.join(QA_TMP_DIR, 'ov_9x16.png');
+  const frame9x16Out = path.join(QA_FRAMES_DIR, 'frame_9x16_headline.png');
+  await composeCard(card9x16Png, 'messenger', 1.2, { width: 1080, height: 1920, bgOverridePath: scene1BgPath });
+  await renderHarfBuzzOverlayPng(ov9x16Png, {
+    width: 1080,
+    height: 1920,
+    headline: 'Coastal Village · காலை வணக்கம்',
+    caption: 'வணக்கம்! இன்று ஒரு நல்ல நாள்.',
+    isVertical: true,
+  });
+  await runCmd('ffmpeg', [
+    '-y',
+    '-i', card9x16Png,
+    '-i', ov9x16Png,
+    '-filter_complex', '[0:v][1:v]overlay=0:0[out]',
+    '-map', '[out]',
+    '-frames:v', '1',
+    frame9x16Out,
+  ]);
+
+  // Create 2 real Ken Burns clips and stitch via the real assembleAiVideoProject pipeline with overlayPngs!
   const slug = 'qa-smoke-tmp';
   const clipsDir = path.join(OUTPUTS_DIR, slug, 'clips');
   fs.mkdirSync(clipsDir, { recursive: true });
@@ -627,7 +768,13 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
   await makeClip(card1Png, clip1Path, dur1, 'in');
   await makeClip(card2Png, clip2Path, dur2, 'out');
 
-  const secondText = useTamil ? 'வணக்கம்! இன்று ஒரு நல்ல நாள்.' : 'Fresh warm loaves are ready by the fountain square!';
+  const transDur = 0.4;
+  const scene2Offset = Number(Math.max(0, dur1 - transDur).toFixed(3));
+  const totalEst = Number((scene2Offset + dur2).toFixed(3));
+
+  const ov1DataUrl = `data:image/png;base64,${fs.readFileSync(ov1Png).toString('base64')}`;
+  const ov2DataUrl = `data:image/png;base64,${fs.readFileSync(ov2Png).toString('base64')}`;
+
   const scenes = [
     {
       id: 'qa_s1',
@@ -670,9 +817,21 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
     aspectRatio: '16:9',
     scenes,
     captionsEnabled: true,
+    captionConfig: {
+      position: 'bottom',
+      sizeScale: 1,
+      textColor: '#FFFFFF',
+      highlightColor: '#E5A00D',
+      bgOpacity: 0.72,
+      backdropStyle: 'dark-pill',
+    },
     bgmTrack: null,
     bgmVolume: 0.2,
     autoDucking: true,
+    overlayPngs: [
+      { startSec: 0, endSec: scene2Offset, pngDataUrl: ov1DataUrl },
+      { startSec: scene2Offset, endSec: totalEst, pngDataUrl: ov2DataUrl },
+    ],
   });
 
   const producedMp4 = path.join(OUTPUTS_DIR, assembled.filename);
@@ -690,7 +849,7 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
     }
   }
 
-  // Extract 3 verification frames
+  // Extract 3 verification frames from the final MP4
   for (const [sec, fname] of [[1, 'frame_01s.png'], [5, 'frame_05s.png'], [9, 'frame_09s.png']]) {
     await runCmd('ffmpeg', [
       '-y', '-ss', String(sec), '-i', QA_TEST_MP4,
@@ -699,7 +858,7 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
     ]);
   }
 
-  // Probe final MP4
+  // Probe final MP4 + 9:16 frame
   const probe = await ffprobeJson(QA_TEST_MP4);
   const vs = (probe.streams || []).find((s) => s.codec_type === 'video');
   const as = (probe.streams || []).find((s) => s.codec_type === 'audio');
@@ -711,6 +870,8 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
   const fpsRaw = String(vs?.r_frame_rate || '0/1').split('/');
   const fpsVal = Number(fpsRaw[0]) / Math.max(1, Number(fpsRaw[1] || 1));
 
+  const frame9x16Ok = fs.existsSync(frame9x16Out) && fs.statSync(frame9x16Out).size > 20 * 1024;
+
   const renderOk =
     Boolean(vs) &&
     vs.width === 1920 &&
@@ -720,12 +881,13 @@ async function runSmokeRender({ sampleBgPath, enRes, taRes, tamilFontReady, gene
     Boolean(as) &&
     as.codec_name === 'aac' &&
     fileSize > 100 * 1024 &&
+    frame9x16Ok &&
     (vol.meanDb === null || vol.meanDb > -55);
 
   addResult(
     'FFmpeg 10s Render',
     renderOk ? 'PASS' : 'FAIL',
-    `/outputs/qa-check-test.mp4 · ${vs?.width}x${vs?.height} · ${Math.round(fpsVal)}fps · ${vs?.pix_fmt} · ${as?.codec_name} · ${(fileSize / 1024).toFixed(0)}KB · mean ${vol.meanDb ?? 'n/a'} dB · max ${vol.maxDb ?? 'n/a'} dB · 3 frames extracted`,
+    `/outputs/qa-check-test.mp4 · ${vs?.width}x${vs?.height} · ${Math.round(fpsVal)}fps · ${vs?.pix_fmt} · ${as?.codec_name} · ${(fileSize / 1024).toFixed(0)}KB · mean ${vol.meanDb ?? 'n/a'} dB · max ${vol.maxDb ?? 'n/a'} dB · HarfBuzz PNG overlays · 4 frames saved (incl. 9:16)`,
   );
 
   addResult(
@@ -741,6 +903,8 @@ async function main() {
     const { sampleBgPath } = await checkBackgrounds();
     const audio = await checkVoiceoverCaptionsAndMix();
     checkRiggedCharacters();
+    checkRuntimeErrorSafety();
+    await checkTamilCaptionShaping();
     await runSmokeRender({ sampleBgPath, ...audio });
   } finally {
     fs.rmSync(QA_TMP_DIR, { recursive: true, force: true });

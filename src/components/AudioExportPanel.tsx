@@ -21,6 +21,7 @@ import type {
 } from '../shared/types.ts';
 import type { VideoProviderMeta } from './ScriptPanel.tsx';
 import {
+  CAPTION_BACKDROP_STYLES,
   DEFAULT_CAPTION_CONFIG,
   EDGE_TTS_VOICES,
   EXPORT_QUALITY_PRESETS,
@@ -56,7 +57,7 @@ interface AudioExportPanelProps {
   onDownloadSrt: () => void;
   onDownloadVtt: () => void;
   onRefreshAssets: () => void;
-  onUploadAsset: (bucket: 'bgm' | 'sfx', file: File) => void;
+  onUploadAsset: (bucket: 'bgm' | 'sfx' | 'backgrounds', file: File) => void;
   onStartRender: (mode: 'preview20' | 'full') => void;
   onGenerateAllClips: () => void;
   onAssembleAiVideo: () => void;
@@ -103,6 +104,7 @@ export function AudioExportPanel({
 }: AudioExportPanelProps) {
   const bgmInputRef = useRef<HTMLInputElement>(null);
   const sfxInputRef = useRef<HTMLInputElement>(null);
+  const bgInputRef = useRef<HTMLInputElement>(null);
 
   const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
   const isAiVideo = project.renderMode === 'ai-video';
@@ -295,6 +297,28 @@ export function AudioExportPanel({
             ))}
           </div>
 
+          {/* Backdrop Style Toggle */}
+          <div className="space-y-1">
+            <span className="block text-[11px] text-[#949DA9]">Headline &amp; Caption Style</span>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0E1013] border border-[#262B34] rounded-md">
+              {CAPTION_BACKDROP_STYLES.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.description}
+                  onClick={() => updateCaptionConfig({ backdropStyle: opt.id })}
+                  className={`py-1 px-1 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    (captionConfig.backdropStyle || 'dark-pill') === opt.id
+                      ? 'bg-[#E5A00D]/20 text-[#F2B632] border border-[#E5A00D]/40'
+                      : 'text-[#949DA9] hover:text-[#ECEFF4] border border-transparent'
+                  }`}
+                >
+                  {opt.label === 'Gradient Scrim' ? 'Scrim' : opt.label === 'Ink Outline' ? 'Outline' : 'Dark Pill'}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Position */}
           <div className="space-y-1">
             <span className="block text-[11px] text-[#949DA9]">Position</span>
@@ -469,27 +493,49 @@ export function AudioExportPanel({
             Auto-duck music behind narration
           </label>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => bgInputRef.current?.click()}
+              title="Upload custom 1920x1080 or 1080x1920 background (.png, .jpg, .webp)"
+              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3 h-3" />
+              BG
+            </button>
             <button
               type="button"
               onClick={() => bgmInputRef.current?.click()}
-              className="py-1.5 px-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              title="Upload background music (.mp3, .wav)"
+              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3 h-3" />
-              Add BGM
+              BGM
             </button>
             <button
               type="button"
               onClick={() => sfxInputRef.current?.click()}
-              className="py-1.5 px-2 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              title="Upload sound effect (.mp3, .wav)"
+              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3 h-3" />
-              Add SFX
+              SFX
             </button>
+            <input
+              ref={bgInputRef}
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadAsset('backgrounds', f);
+                e.target.value = '';
+              }}
+            />
             <input
               ref={bgmInputRef}
               type="file"
-              accept="audio/*"
+              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -500,7 +546,7 @@ export function AudioExportPanel({
             <input
               ref={sfxInputRef}
               type="file"
-              accept="audio/*"
+              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -511,7 +557,7 @@ export function AudioExportPanel({
           </div>
 
           <p className="text-[11px] text-[#68707D] leading-snug">
-            Local files: {assets.bgm.length} BGM · {assets.sfx.length} SFX
+            Local files: {(assets.backgrounds || []).length} BG · {assets.bgm.length} BGM · {assets.sfx.length} SFX
           </p>
         </section>
 

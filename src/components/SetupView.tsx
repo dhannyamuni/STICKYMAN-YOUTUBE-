@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Check, Copy, RefreshCw } from 'lucide-react';
-import type { DoctorReport } from '../shared/types.ts';
+import { useRef, useState } from 'react';
+import { Check, Copy, Image as ImageIcon, Music, RefreshCw, Upload, Volume2 } from 'lucide-react';
+import type { AssetsListing, DoctorReport } from '../shared/types.ts';
 import type { LlmDiscoveryResponse, RouterSettings } from '../lib/llm/types.ts';
 import { ModelOptimizerDrawer } from './ModelOptimizerDrawer.tsx';
 
@@ -16,6 +16,9 @@ interface SetupViewProps {
   onChangeRouterSettings: (next: RouterSettings) => void;
   onRefreshLlmDiscovery: (baseUrl?: string, useCloud?: boolean) => void;
   onClearStoryboardCache: () => void;
+  assets: AssetsListing;
+  onUploadAsset: (bucket: 'bgm' | 'sfx' | 'backgrounds', file: File) => void;
+  onRefreshAssets: () => void;
 }
 
 type OsKey = 'macOS' | 'linux' | 'windows';
@@ -32,9 +35,15 @@ export function SetupView({
   onChangeRouterSettings,
   onRefreshLlmDiscovery,
   onClearStoryboardCache,
+  assets,
+  onUploadAsset,
+  onRefreshAssets,
 }: SetupViewProps) {
   const [os, setOs] = useState<OsKey>('macOS');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const bgRef = useRef<HTMLInputElement>(null);
+  const bgmRef = useRef<HTMLInputElement>(null);
+  const sfxRef = useRef<HTMLInputElement>(null);
 
   const copyCommand = async (id: string, text: string) => {
     try {
@@ -157,6 +166,118 @@ export function SetupView({
         onClearCache={onClearStoryboardCache}
       />
 
+      {/* Upload Background / BGM / SFX Helper */}
+      <div className="bg-[#14171C] border border-[#262B34] rounded-md p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#ECEFF4]">Upload Backgrounds, Music &amp; SFX</h2>
+            <p className="text-xs text-[#949DA9] mt-0.5">
+              Files save straight into <code className="font-mono text-[#ECEFF4]">/assets/</code> and refresh dropdowns immediately. Empty folders fall back gracefully to built-in painted coastal village scenes.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshAssets}
+            className="px-2.5 py-1.5 flex items-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            Refresh
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div className="p-3.5 bg-[#0E1013] border border-[#262B34] rounded-md space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#ECEFF4]">
+                <ImageIcon className="w-3.5 h-3.5 text-[#E5A00D]" />
+                Backgrounds
+              </span>
+              <span className="text-[11px] font-mono text-[#949DA9]">{(assets.backgrounds || []).length} files</span>
+            </div>
+            <p className="text-[11px] text-[#68707D]">.png, .jpg, .webp · ideal 1920×1080 or 1080×1920</p>
+            <button
+              type="button"
+              onClick={() => bgRef.current?.click()}
+              className="w-full py-1.5 flex items-center justify-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#14171C] hover:bg-[#1C2027] border border-[#262B34] rounded cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#E5A00D]" />
+              Upload Background
+            </button>
+            <input
+              ref={bgRef}
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadAsset('backgrounds', f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          <div className="p-3.5 bg-[#0E1013] border border-[#262B34] rounded-md space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#ECEFF4]">
+                <Music className="w-3.5 h-3.5 text-[#E5A00D]" />
+                BGM Music
+              </span>
+              <span className="text-[11px] font-mono text-[#949DA9]">{assets.bgm.length} files</span>
+            </div>
+            <p className="text-[11px] text-[#68707D]">.mp3, .wav · auto-ducked behind narration</p>
+            <button
+              type="button"
+              onClick={() => bgmRef.current?.click()}
+              className="w-full py-1.5 flex items-center justify-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#14171C] hover:bg-[#1C2027] border border-[#262B34] rounded cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#E5A00D]" />
+              Upload BGM
+            </button>
+            <input
+              ref={bgmRef}
+              type="file"
+              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadAsset('bgm', f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          <div className="p-3.5 bg-[#0E1013] border border-[#262B34] rounded-md space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#ECEFF4]">
+                <Volume2 className="w-3.5 h-3.5 text-[#E5A00D]" />
+                Sound Effects
+              </span>
+              <span className="text-[11px] font-mono text-[#949DA9]">{assets.sfx.length} files</span>
+            </div>
+            <p className="text-[11px] text-[#68707D]">.mp3, .wav · triggered per scene cue</p>
+            <button
+              type="button"
+              onClick={() => sfxRef.current?.click()}
+              className="w-full py-1.5 flex items-center justify-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#14171C] hover:bg-[#1C2027] border border-[#262B34] rounded cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#E5A00D]" />
+              Upload SFX
+            </button>
+            <input
+              ref={sfxRef}
+              type="file"
+              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadAsset('sfx', f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Quick Checklist */}
       <div className="bg-[#14171C] border border-[#262B34] rounded-md p-5 space-y-3">
         <h2 className="text-sm font-semibold text-[#ECEFF4]">Environment Keys &amp; Local Folders</h2>
@@ -176,8 +297,8 @@ export function SetupView({
             <code className="block font-mono text-[#949DA9] mt-1">npm run doctor</code>
           </div>
           <div className="p-3 bg-[#0E1013] border border-[#262B34] rounded-md">
-            <p className="font-semibold text-[#ECEFF4]">2. Add Audio Tracks</p>
-            <code className="block font-mono text-[#949DA9] mt-1">/assets/bgm · /assets/sfx</code>
+            <p className="font-semibold text-[#ECEFF4]">2. Add Assets</p>
+            <code className="block font-mono text-[#949DA9] mt-1">/assets/backgrounds · bgm · sfx</code>
           </div>
           <div className="p-3 bg-[#0E1013] border border-[#262B34] rounded-md">
             <p className="font-semibold text-[#ECEFF4]">3. Export Outputs</p>

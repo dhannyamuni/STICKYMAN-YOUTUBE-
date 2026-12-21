@@ -88,12 +88,23 @@ export const SCENE_TRANSITIONS: Array<{ id: SceneTransition; label: string }> = 
   { id: 'cut', label: 'Hard Cut' },
 ];
 
+export const CAPTION_BACKDROP_STYLES: Array<{
+  id: 'dark-pill' | 'gradient-scrim' | 'ink-outline';
+  label: string;
+  description: string;
+}> = [
+  { id: 'dark-pill', label: 'Dark Pill', description: 'Rounded dark backdrop with soft shadow' },
+  { id: 'gradient-scrim', label: 'Gradient Scrim', description: 'Smooth edge-to-edge top/bottom scrim' },
+  { id: 'ink-outline', label: 'Ink Outline', description: 'Bold dark outline for zero-box styling' },
+];
+
 export const DEFAULT_CAPTION_CONFIG: CaptionConfig = {
   position: 'bottom',
+  backdropStyle: 'dark-pill',
   sizeScale: 1,
   textColor: '',
   highlightColor: '#E5A00D',
-  bgOpacity: 0.86,
+  bgOpacity: 0.72,
 };
 
 export const DEFAULT_CHARACTER_SHEET =

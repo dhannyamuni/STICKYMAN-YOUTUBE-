@@ -22,11 +22,13 @@ import {
   formatVtt,
   getTotalDuration,
 } from './shared/subtitles.ts';
+import { AlertTriangle, X } from 'lucide-react';
 import {
   findSceneAtTime,
   preloadVillageSceneAssets,
   renderAnimeStoryboardCard,
   renderFrame,
+  renderSceneOverlayLayer,
   setRendererVillageLibrary,
 } from './engine/renderer.ts';
 import { playBuiltinSfxPreview } from './engine/previewAudio.ts';
@@ -99,7 +101,8 @@ export default function App() {
 
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [doctorLoading, setDoctorLoading] = useState(false);
-  const [assets, setAssets] = useState<AssetsListing>({ bgm: [], sfx: [] });
+  const [assets, setAssets] = useState<AssetsListing>({ bgm: [], sfx: [], backgrounds: [] });
+  const [extensionFetchWarning, setExtensionFetchWarning] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<OutputRecord[]>([]);
   const [outputsLoading, setOutputsLoading] = useState(false);
 
@@ -268,27 +271,87 @@ export default function App() {
 
   const fetchLlmDiscovery = useCallback(
     async (baseUrl?: string, useCloud?: boolean) => {
+      const targetBaseUrl = baseUrl ?? routerSettings.ollamaBaseUrl;
       setLlmDiscovering(true);
       try {
         const res = await fetch('/api/llm/models', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            ollamaBaseUrl: baseUrl ?? routerSettings.ollamaBaseUrl,
+            ollamaBaseUrl: targetBaseUrl,
             useOllamaCloud: useCloud ?? routerSettings.useOllamaCloud,
           }),
         });
         if (res.ok) {
           setLlmDiscovery((await res.json()) as LlmDiscoveryResponse);
+        } else {
+          setLlmDiscovery((prev) => ({
+            checkedAt: new Date().toISOString(),
+            ollamaBaseUrl: targetBaseUrl,
+            ollamaReachable: false,
+            ollamaError: 'Offline',
+            ollamaModels: [],
+            ollamaCloudConfigured: prev?.ollamaCloudConfigured ?? false,
+            ollamaCloudReachable: false,
+            ollamaCloudModels: [],
+            geminiConfigured: prev?.geminiConfigured ?? false,
+          }));
         }
       } catch {
-        // ignore network failure
+        // Quietly mark local Ollama unreachable so Gemini Only / Offline modes keep running cleanly
+        setLlmDiscovery((prev) => ({
+          checkedAt: new Date().toISOString(),
+          ollamaBaseUrl: targetBaseUrl,
+          ollamaReachable: false,
+          ollamaError: 'Offline',
+          ollamaModels: [],
+          ollamaCloudConfigured: prev?.ollamaCloudConfigured ?? false,
+          ollamaCloudReachable: false,
+          ollamaCloudModels: [],
+          geminiConfigured: prev?.geminiConfigured ?? false,
+        }));
       } finally {
         setLlmDiscovering(false);
       }
     },
     [routerSettings.ollamaBaseUrl, routerSettings.useOllamaCloud],
   );
+
+  // Detect external browser extension fetch interference without crashing the app
+  useEffect(() => {
+    const isExtFetchConflict = (msg: string, src = ''): boolean => {
+      const combined = `${msg} ${src}`;
+      return /cannot set property fetch|chrome-extension:\/\/.*fetch|moz-extension:\/\/.*fetch/i.test(combined);
+    };
+    const onError = (event: ErrorEvent) => {
+      if (isExtFetchConflict(event.message || '', event.filename || '')) {
+        setExtensionFetchWarning(
+          'A browser extension attempted to override window.fetch. Stickman Director is unaffected—if network calls fail, pause ad/request-blocker extensions on localhost.',
+        );
+      }
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reasonText =
+        event.reason instanceof Error
+          ? `${event.reason.message} ${event.reason.stack || ''}`
+          : String(event.reason || '');
+      if (isExtFetchConflict(reasonText)) {
+        event.preventDefault();
+        setExtensionFetchWarning(
+          'A browser extension attempted to override window.fetch. Stickman Director is unaffected—if network calls fail, pause ad/request-blocker extensions on localhost.',
+        );
+      } else if (/ECONNREFUSED|127\.0\.0\.1:11434|Failed to fetch/i.test(reasonText)) {
+        // Quietly handle unreachable local Ollama rejections
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
 
   const handleChangeRouterSettings = useCallback((next: RouterSettings) => {
     setRouterSettings(next);
@@ -1108,7 +1171,7 @@ export default function App() {
   }, [project.title, project.scenes]);
 
   const handleUploadAsset = useCallback(
-    async (bucket: 'bgm' | 'sfx', file: File) => {
+    async (bucket: 'bgm' | 'sfx' | 'backgrounds', file: File) => {
       try {
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
@@ -1125,13 +1188,15 @@ export default function App() {
         await fetchAssets();
         if (bucket === 'bgm' && data.asset?.filename) {
           handleUpdateProject({ bgmTrack: data.asset.filename });
+        } else if (bucket === 'backgrounds' && data.asset?.filename && selectedSceneId) {
+          handleUpdateScene(selectedSceneId, { customBackground: data.asset.filename });
         }
         setTtsNotice(`Added ${file.name} to /assets/${bucket}.`);
       } catch (err) {
         setTtsError(err instanceof Error ? err.message : 'Asset upload failed.');
       }
     },
-    [fetchAssets, handleUpdateProject],
+    [fetchAssets, handleUpdateProject, handleUpdateScene, selectedSceneId],
   );
 
   const handleStartRender = useCallback(
@@ -1181,7 +1246,7 @@ export default function App() {
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (!ctx) return '';
-      renderAnimeStoryboardCard(ctx, project, scene, w, h);
+      renderAnimeStoryboardCard(ctx, project, scene, w, h, 0, { omitHeadline: true });
       return canvas.toDataURL('image/png');
     },
     [project],
@@ -1292,6 +1357,119 @@ export default function App() {
     setAiVideoNotice(null);
     setIsAssemblingVideo(true);
     try {
+      // Ensure Noto Sans Tamil & display fonts finish loading before baking HarfBuzz PNG overlays
+      if (typeof document !== 'undefined' && 'fonts' in document) {
+        await document.fonts.ready;
+      }
+
+      const clipScenes = project.scenes.filter((s) => Boolean(s.clipFilename));
+      const isVertical = project.aspectRatio === '9:16';
+      const ovW = isVertical ? 1080 : 1920;
+      const ovH = isVertical ? 1920 : 1080;
+      const wordsPerLine = isVertical ? 5 : 7;
+
+      const xfadeDurFor = (t?: Scene['transition']): number => {
+        switch (t) {
+          case 'slide-left':
+          case 'slide-up':
+            return 0.45;
+          case 'ink-wipe':
+            return 0.48;
+          case 'cut':
+            return 0.05;
+          case 'fade':
+          default:
+            return 0.4;
+        }
+      };
+
+      const overlayPngs: Array<{ startSec: number; endSec: number; pngDataUrl: string }> = [];
+      const ovCanvas = document.createElement('canvas');
+      ovCanvas.width = ovW;
+      ovCanvas.height = ovH;
+      const ovCtx = ovCanvas.getContext('2d');
+
+      if (ovCtx && clipScenes.length > 0 && (project.captionsEnabled || clipScenes.some((s) => s.headlineOverlay.trim()))) {
+        const durs = clipScenes.map((s) => Math.max(0.8, Number(s.durationSec) || 5));
+        const starts: number[] = [0];
+        let cursor = durs[0];
+        for (let i = 1; i < clipScenes.length; i++) {
+          const maxSafe = Math.max(0.05, Math.min(durs[i - 1], durs[i]) * 0.35);
+          const transDur = Number(Math.min(xfadeDurFor(clipScenes[i].transition), maxSafe).toFixed(2));
+          const offset = Number(Math.max(0, cursor - transDur).toFixed(3));
+          starts.push(offset);
+          cursor = offset + durs[i];
+        }
+        const totalDur = Math.max(0.8, cursor);
+
+        for (let i = 0; i < clipScenes.length && overlayPngs.length < 55; i++) {
+          const scene = clipScenes[i];
+          const scStart = starts[i];
+          const scEnd = i < clipScenes.length - 1 ? starts[i + 1] : totalDur;
+          const scSpan = Math.max(0.5, scEnd - scStart);
+
+          if (!project.captionsEnabled) {
+            if (scene.headlineOverlay.trim()) {
+              renderSceneOverlayLayer(ovCtx, project, scene, 0, ovW, ovH);
+              overlayPngs.push({
+                startSec: Number(scStart.toFixed(3)),
+                endSec: Number(scEnd.toFixed(3)),
+                pngDataUrl: ovCanvas.toDataURL('image/png'),
+              });
+            }
+            continue;
+          }
+
+          const timings =
+            scene.wordTimings && scene.wordTimings.length > 0
+              ? scene.wordTimings
+              : estimateWordTimings(scene.narration, scSpan);
+
+          if (timings.length === 0) {
+            if (scene.headlineOverlay.trim()) {
+              renderSceneOverlayLayer(ovCtx, project, scene, 0, ovW, ovH);
+              overlayPngs.push({
+                startSec: Number(scStart.toFixed(3)),
+                endSec: Number(scEnd.toFixed(3)),
+                pngDataUrl: ovCanvas.toDataURL('image/png'),
+              });
+            }
+            continue;
+          }
+
+          const numChunks = Math.ceil(timings.length / wordsPerLine);
+          for (let c = 0; c < numChunks && overlayPngs.length < 55; c++) {
+            const slice = timings.slice(c * wordsPerLine, (c + 1) * wordsPerLine);
+            if (slice.length === 0) continue;
+            const cStartLocal = c === 0 ? 0 : Math.max(0, Number(slice[0].startSec) || 0);
+            const nextSlice = c < numChunks - 1 ? timings.slice((c + 1) * wordsPerLine, (c + 2) * wordsPerLine) : [];
+            const lastWordEnd = Math.max(cStartLocal + 0.1, Number(slice[slice.length - 1].endSec) || scSpan);
+            const cEndLocal =
+              nextSlice.length > 0
+                ? Math.min(scSpan, Math.max(lastWordEnd, Number(nextSlice[0].startSec) || lastWordEnd))
+                : Math.min(scSpan, lastWordEnd + 0.65);
+
+            const midLocal = cStartLocal + Math.min(0.2, Math.max(0, (cEndLocal - cStartLocal) * 0.5));
+            renderSceneOverlayLayer(ovCtx, project, scene, midLocal, ovW, ovH);
+            overlayPngs.push({
+              startSec: Number((scStart + cStartLocal).toFixed(3)),
+              endSec: Number((scStart + cEndLocal).toFixed(3)),
+              pngDataUrl: ovCanvas.toDataURL('image/png'),
+            });
+
+            // Keep headline visible cleanly after speech ends (without lingering captions)
+            if (c === numChunks - 1 && cEndLocal + 0.1 < scSpan && scene.headlineOverlay.trim() && overlayPngs.length < 55) {
+              renderSceneOverlayLayer(ovCtx, project, scene, scSpan + 2, ovW, ovH);
+              overlayPngs.push({
+                startSec: Number((scStart + cEndLocal).toFixed(3)),
+                endSec: Number(scEnd.toFixed(3)),
+                pngDataUrl: ovCanvas.toDataURL('image/png'),
+              });
+            }
+          }
+        }
+      }
+
       const res = await fetch('/api/ai-video/assemble', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1304,6 +1482,7 @@ export default function App() {
           bgmTrack: project.bgmTrack,
           bgmVolume: project.bgmVolume,
           autoDucking: project.autoDucking,
+          overlayPngs: overlayPngs.length > 0 ? overlayPngs : undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -1450,6 +1629,26 @@ export default function App() {
         isRendering={isRendering}
       />
 
+      {extensionFetchWarning && (
+        <div
+          role="alert"
+          className="px-4 py-2 bg-amber-950/80 border-b border-amber-500/40 text-amber-100 text-xs flex items-center justify-between gap-3 shrink-0"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>{extensionFetchWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExtensionFetchWarning(null)}
+            aria-label="Dismiss extension warning"
+            className="p-1 rounded hover:bg-amber-500/20 text-amber-200 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {activeTab === 'studio' && (
         <div className="flex-1 flex flex-col lg:flex-row min-h-0">
           <ScriptPanel
@@ -1483,6 +1682,8 @@ export default function App() {
             loopSelectedScene={loopSelectedScene}
             browserSpeechPreview={browserSpeechPreview}
             sfxAssets={assets.sfx}
+            backgroundAssets={assets.backgrounds || []}
+            onUpdateProject={handleUpdateProject}
             availableVoices={availableVoices}
             synthesizingSceneId={synthesizingSceneId}
             regeneratingSceneId={regeneratingSceneId}
@@ -1579,6 +1780,9 @@ export default function App() {
           onChangeRouterSettings={handleChangeRouterSettings}
           onRefreshLlmDiscovery={fetchLlmDiscovery}
           onClearStoryboardCache={handleClearStoryboardCache}
+          assets={assets}
+          onUploadAsset={handleUploadAsset}
+          onRefreshAssets={fetchAssets}
         />
       )}
 

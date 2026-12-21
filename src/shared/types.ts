@@ -47,8 +47,11 @@ export type CaptionStyle = 'word-highlight' | 'phrase';
 
 export type CaptionPosition = 'top' | 'center' | 'bottom';
 
+export type CaptionBackdropStyle = 'dark-pill' | 'gradient-scrim' | 'ink-outline';
+
 export interface CaptionConfig {
   position: CaptionPosition;
+  backdropStyle?: CaptionBackdropStyle;
   sizeScale: number; // 0.75 .. 1.4
   textColor: string; // hex or empty to use style default
   highlightColor: string; // hex
@@ -137,6 +140,7 @@ export interface Scene {
   castIds?: string[]; // Village Cast character IDs in this scene
   speakerId?: string; // character ID or 'narrator'
   setting?: VillageSettingId;
+  customBackground?: string; // optional filename inside /assets/backgrounds
   villageCamera?: VillageCameraShot;
   cameraShot?: string;
   visualPrompt?: string;
@@ -242,4 +246,5 @@ export interface LocalAudioAsset {
 export interface AssetsListing {
   bgm: LocalAudioAsset[];
   sfx: LocalAudioAsset[];
+  backgrounds?: LocalAudioAsset[];
 }

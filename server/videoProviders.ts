@@ -17,6 +17,7 @@ import {
   OUTPUTS_DIR,
   safeResolveInside,
   sanitizeFilename,
+  TEMP_RENDER_DIR,
   TEMP_TTS_DIR,
 } from './paths.ts';
 
@@ -495,6 +496,12 @@ function hexToAssColor(hex?: string, fallback = '&H00FFFFFF'): string {
   return `&H00${bb}${gg}${rr}`;
 }
 
+export interface OverlayPngFrame {
+  startSec: number;
+  endSec: number;
+  pngDataUrl: string;
+}
+
 export async function assembleAiVideoProject(params: {
   title: string;
   aspectRatio: AspectRatio;
@@ -504,6 +511,7 @@ export async function assembleAiVideoProject(params: {
   bgmTrack: string | null;
   bgmVolume: number;
   autoDucking: boolean;
+  overlayPngs?: OverlayPngFrame[];
 }): Promise<{
   filename: string;
   videoUrl: string;
@@ -536,6 +544,7 @@ export async function assembleAiVideoProject(params: {
   const metaFilename = `${baseName}.json`;
 
   const mp4Path = path.join(OUTPUTS_DIR, mp4Filename);
+  const partMp4Path = path.join(OUTPUTS_DIR, `${baseName}.part.mp4`);
   const srtPath = path.join(OUTPUTS_DIR, srtFilename);
   const vttPath = path.join(OUTPUTS_DIR, vttFilename);
   const metaPath = path.join(OUTPUTS_DIR, metaFilename);
@@ -599,7 +608,46 @@ export async function assembleAiVideoProject(params: {
   fs.writeFileSync(srtPath, formatSrt(assembledScenes), 'utf-8');
   fs.writeFileSync(vttPath, formatVtt(assembledScenes), 'utf-8');
 
-  if (params.captionsEnabled) {
+  const tempOverlayDir = path.join(TEMP_RENDER_DIR, `ov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const tempOverlayFiles: string[] = [];
+
+  const validOverlays = Array.isArray(params.overlayPngs)
+    ? params.overlayPngs
+        .filter(
+          (ov) =>
+            ov &&
+            typeof ov.pngDataUrl === 'string' &&
+            ov.pngDataUrl.startsWith('data:image/png;base64,') &&
+            Number.isFinite(Number(ov.startSec)) &&
+            Number.isFinite(Number(ov.endSec)) &&
+            Number(ov.endSec) > Number(ov.startSec),
+        )
+        .slice(0, 60)
+    : [];
+
+  if (validOverlays.length > 0) {
+    // Composite pre-rendered browser Canvas (HarfBuzz-shaped) headline & caption PNGs directly
+    fs.mkdirSync(tempOverlayDir, { recursive: true });
+    let prevLabel = currentOutputLabel;
+    for (let i = 0; i < validOverlays.length; i++) {
+      const ov = validOverlays[i];
+      const base64 = ov.pngDataUrl.replace(/^data:image\/png;base64,/, '');
+      const ovPath = path.join(tempOverlayDir, `ov_${String(i).padStart(3, '0')}.png`);
+      fs.writeFileSync(ovPath, Buffer.from(base64, 'base64'));
+      tempOverlayFiles.push(ovPath);
+      args.push('-i', ovPath);
+      const inIdx = nextInputIdx++;
+      const outLbl = `vov${i}`;
+      const start = Math.max(0, Number(ov.startSec)).toFixed(3);
+      const end = Math.min(totalDurationSec + 0.05, Number(ov.endSec)).toFixed(3);
+      filterParts.push(
+        `[${inIdx}:v]scale=${width}:${height},format=rgba[ovimg${i}]`,
+        `${prevLabel}[ovimg${i}]overlay=0:0:enable='between(t,${start},${end})'[${outLbl}]`,
+      );
+      prevLabel = `[${outLbl}]`;
+    }
+    finalVideoLabel = prevLabel;
+  } else if (params.captionsEnabled) {
     const cfg = params.captionConfig;
     const align = cfg?.position === 'top' ? 8 : cfg?.position === 'center' ? 5 : 2;
     const scale = Math.max(0.75, Math.min(1.4, Number(cfg?.sizeScale || 1)));
@@ -607,7 +655,7 @@ export async function assembleAiVideoProject(params: {
     const primaryColour = hexToAssColor(cfg?.textColor, '&H00FFFFFF');
     const marginV = cfg?.position === 'center' ? 10 : params.aspectRatio === '9:16' ? 58 : 36;
 
-    // Escape FFmpeg subtitles filter path safely; pick Noto Sans Tamil if captions contain Tamil script
+    // Fallback when no browser-rendered PNG overlays are supplied: escape path safely & use Noto Sans Tamil if Tamil script present
     const srtContent = fs.readFileSync(srtPath, 'utf-8');
     const hasTamil = /[\u0B80-\u0BFF]/.test(srtContent);
     const fontName = hasTamil ? 'Noto Sans Tamil' : 'DM Sans';
@@ -738,10 +786,26 @@ export async function assembleAiVideoProject(params: {
     '160k',
     '-movflags',
     '+faststart',
-    mp4Path,
+    partMp4Path,
   );
 
-  await runFfmpeg(args);
+  try {
+    await runFfmpeg(args);
+    fs.renameSync(partMp4Path, mp4Path);
+  } catch (err) {
+    for (const partial of [partMp4Path, mp4Path, srtPath, vttPath, metaPath]) {
+      try {
+        if (fs.existsSync(partial)) fs.unlinkSync(partial);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    throw err;
+  } finally {
+    if (tempOverlayFiles.length > 0 && fs.existsSync(tempOverlayDir)) {
+      fs.rmSync(tempOverlayDir, { recursive: true, force: true });
+    }
+  }
 
   const record: Omit<OutputRecord, 'sizeBytes'> = {
     filename: mp4Filename,

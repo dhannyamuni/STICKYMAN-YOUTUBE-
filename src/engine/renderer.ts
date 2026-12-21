@@ -1,4 +1,11 @@
-import type { Project, Scene, StickmanExpression, VillageCharacter, VisualStyle } from '../shared/types.ts';
+import type {
+  CaptionBackdropStyle,
+  Project,
+  Scene,
+  StickmanExpression,
+  VillageCharacter,
+  VisualStyle,
+} from '../shared/types.ts';
 import { resolveSceneCharacters } from '../shared/presets.ts';
 import { getVillageSetting } from '../shared/village.ts';
 import { estimateWordTimings } from '../shared/subtitles.ts';
@@ -202,9 +209,15 @@ function loadRigFrameImage(
   });
 }
 
+export function resolveSceneBackgroundUrl(scene: Scene): string {
+  if (scene.customBackground && scene.customBackground.trim()) {
+    return `/api/assets/backgrounds/${encodeURIComponent(scene.customBackground.trim())}`;
+  }
+  return getVillageSetting(scene.setting).backgroundUrl;
+}
+
 export async function preloadVillageSceneAssets(scene: Scene, localTime = 0): Promise<void> {
-  const settingMeta = getVillageSetting(scene.setting);
-  const urls: Array<string | undefined> = [settingMeta.backgroundUrl];
+  const urls: Array<string | undefined> = [resolveSceneBackgroundUrl(scene)];
   const rigTasks: Array<Promise<void>> = [];
   if (Array.isArray(scene.castIds)) {
     scene.castIds.forEach((id, i) => {
@@ -257,23 +270,23 @@ const PALETTES: Record<VisualStyle, StylePalette> = {
     fillSoft: 'rgba(229, 160, 13, 0.16)',
     headlineColor: '#161619',
     groundColor: '#2B2B31',
-    fontBody: '"DM Sans", system-ui, sans-serif',
-    fontDisplay: '"Manrope", system-ui, sans-serif',
+    fontBody: '"DM Sans", "Noto Sans Tamil", system-ui, sans-serif',
+    fontDisplay: '"Manrope", "Noto Sans Tamil", system-ui, sans-serif',
   },
   'stickman-bw': {
     bg: '#07080A',
     stroke: '#F5F7FA',
     strokeSecondary: '#949DA9',
     accent: '#E5A00D',
-    captionBg: 'rgba(14, 16, 19, 0.85)',
-    captionText: '#E2E7EF',
+    captionBg: 'rgba(15, 23, 42, 0.72)',
+    captionText: '#FFFFFF',
     captionActiveBg: '#E5A00D',
     captionActiveText: '#0D0E11',
     fillSoft: 'rgba(245, 247, 250, 0.10)',
     headlineColor: '#FFFFFF',
     groundColor: 'rgba(245, 247, 250, 0.25)',
-    fontBody: '"DM Sans", system-ui, sans-serif',
-    fontDisplay: '"Manrope", system-ui, sans-serif',
+    fontBody: '"DM Sans", "Noto Sans Tamil", system-ui, sans-serif',
+    fontDisplay: '"Manrope", "Noto Sans Tamil", system-ui, sans-serif',
   },
   'retro-crt': {
     bg: '#060F0D',
@@ -287,8 +300,8 @@ const PALETTES: Record<VisualStyle, StylePalette> = {
     fillSoft: 'rgba(167, 243, 194, 0.12)',
     headlineColor: '#D6FCE4',
     groundColor: 'rgba(167, 243, 194, 0.28)',
-    fontBody: '"JetBrains Mono", monospace',
-    fontDisplay: '"JetBrains Mono", monospace',
+    fontBody: '"JetBrains Mono", "Noto Sans Tamil", monospace',
+    fontDisplay: '"JetBrains Mono", "Noto Sans Tamil", monospace',
   },
 };
 
@@ -623,6 +636,127 @@ function getContrastText(hex: string): string {
   return luminance > 0.58 ? '#0E1013' : '#FFFFFF';
 }
 
+function wrapWordsToLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines = 2,
+): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else if (lines.length + 1 < maxLines) {
+      lines.push(current);
+      current = words[i];
+    } else {
+      current = candidate;
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
+function drawStyledHeadline(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  width: number,
+  height: number,
+  titleY: number,
+  titleSize: number,
+  backdropStyle: CaptionBackdropStyle,
+  fontFamily: string,
+  textColor: string,
+  accentColor: string,
+  alpha = 1,
+  showAccentUnderline = false,
+  bgOpacity = 0.72,
+): void {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  const maxTextW = width * 0.82;
+  const lineHeight = titleSize * 1.24;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.font = `700 ${titleSize}px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const lines = wrapWordsToLines(ctx, trimmed, maxTextW, 2);
+  const measuredW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const blockH = lines.length * lineHeight;
+  const padX = Math.round(titleSize * 0.65);
+  const padY = Math.round(titleSize * 0.28);
+  const pillW = Math.min(width * 0.9, measuredW + padX * 2);
+  const pillH = blockH + padY * 2;
+  const pillX = (width - pillW) / 2;
+  const pillY = Math.max(height * 0.025, titleY - pillH / 2);
+  const centerY = pillY + pillH / 2;
+
+  if (backdropStyle === 'gradient-scrim') {
+    const scrimH = Math.min(height * 0.3, pillY + pillH + titleSize * 1.1);
+    const scrim = ctx.createLinearGradient(0, 0, 0, scrimH);
+    scrim.addColorStop(0, `rgba(15, 23, 42, ${Math.max(0.68, bgOpacity)})`);
+    scrim.addColorStop(0.65, `rgba(15, 23, 42, ${Math.max(0.32, bgOpacity * 0.45)})`);
+    scrim.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, 0, width, scrimH);
+  } else if (backdropStyle === 'dark-pill') {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+    ctx.shadowBlur = Math.max(12, Math.round(titleSize * 0.45));
+    ctx.shadowOffsetY = Math.max(3, Math.round(titleSize * 0.1));
+    ctx.fillStyle = `rgba(15, 23, 42, ${Math.max(0.55, Math.min(0.92, bgOpacity))})`;
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, Math.round(titleSize * 0.42));
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = Math.max(1, titleSize * 0.03);
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, Math.round(titleSize * 0.42));
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const ly = centerY - ((lines.length - 1) * lineHeight) / 2 + i * lineHeight;
+    if (backdropStyle === 'ink-outline') {
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#1c1c1c';
+      ctx.lineWidth = Math.max(5, titleSize * 0.16);
+      ctx.strokeText(lines[i], width / 2, ly, maxTextW);
+    } else if (backdropStyle === 'gradient-scrim') {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+      ctx.shadowBlur = Math.max(6, Math.round(titleSize * 0.22));
+      ctx.shadowOffsetY = 2;
+    }
+    ctx.fillStyle = textColor;
+    ctx.fillText(lines[i], width / 2, ly, maxTextW);
+  }
+
+  if (showAccentUnderline) {
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(2.5, titleSize * 0.075);
+    ctx.lineCap = 'round';
+    const ulW = Math.min(pillW * 0.55, measuredW * 0.72) * alpha;
+    const ulY = pillY + pillH - (backdropStyle === 'dark-pill' ? padY * 0.35 : 0);
+    ctx.beginPath();
+    ctx.moveTo(width / 2 - ulW / 2, ulY);
+    ctx.lineTo(width / 2 + ulW / 2, ulY);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function drawCaptions(
   ctx: CanvasRenderingContext2D,
   scene: Scene,
@@ -640,9 +774,12 @@ function drawCaptions(
       : estimateWordTimings(scene.narration, scene.durationSec);
   if (timings.length === 0) return;
 
-  const wordsPerLine = isVertical ? 4 : 7;
+  const wordsPerLine = isVertical ? 5 : 7;
   let activeWordIdx = timings.findIndex((w) => localTime >= w.startSec && localTime <= w.endSec);
   if (activeWordIdx === -1) {
+    // Only linger briefly right after the last word; clear caption after speech finishes
+    const lastEnd = timings[timings.length - 1]?.endSec ?? 0;
+    if (localTime > lastEnd + 0.65) return;
     for (let i = timings.length - 1; i >= 0; i--) {
       if (localTime >= timings[i].startSec) {
         activeWordIdx = i;
@@ -656,79 +793,203 @@ function drawCaptions(
   const chunk = timings.slice(chunkStart, chunkStart + wordsPerLine);
   if (chunk.length === 0) return;
 
+  const backdropStyle: CaptionBackdropStyle = captionConfig?.backdropStyle || 'dark-pill';
   const sizeScale = Math.max(0.75, Math.min(1.4, captionConfig?.sizeScale ?? 1));
   const position = captionConfig?.position || 'bottom';
-  const bgOpacity = Math.max(0, Math.min(1, captionConfig?.bgOpacity ?? 0.86));
+  const bgOpacity = Math.max(0, Math.min(1, captionConfig?.bgOpacity ?? 0.72));
   const highlightHex = captionConfig?.highlightColor || palette.captionActiveBg;
-  const textColor = captionConfig?.textColor || palette.captionText;
+  const textColor = captionConfig?.textColor || '#FFFFFF';
   const activeTextColor = captionConfig?.highlightColor
     ? getContrastText(highlightHex)
     : palette.captionActiveText;
 
-  const baseFontSize = isVertical ? width * 0.044 : height * 0.043;
+  const baseFontSize = isVertical ? width * 0.044 : height * 0.042;
   const fontSize = Math.round(baseFontSize * sizeScale);
+  const maxInnerW = width * (isVertical ? 0.82 : 0.80);
+
   ctx.save();
   ctx.font = `700 ${fontSize}px ${palette.fontBody}`;
   ctx.textBaseline = 'middle';
 
   const gap = fontSize * 0.34;
-  const padX = fontSize * 0.56;
-  const padY = fontSize * 0.34;
-  const wordWidths = chunk.map((w) => ctx.measureText(w.word).width);
-  const totalTextWidth = wordWidths.reduce((a, b) => a + b, 0) + gap * (chunk.length - 1);
+  const padX = Math.round(fontSize * 0.62);
+  const padY = Math.round(fontSize * 0.36);
+  const lineHeight = fontSize * 1.38;
 
-  const boxW = Math.min(width * 0.9, totalTextWidth + padX * 2);
-  const boxH = fontSize + padY * 2;
+  // Group words into up to 2 crisp wrapped lines so Tamil & English captions never clip
+  const lines: Array<Array<{ word: string; idx: number; width: number }>> = [];
+  let curLine: Array<{ word: string; idx: number; width: number }> = [];
+  let curLineW = 0;
+  for (let i = 0; i < chunk.length; i++) {
+    const w = chunk[i].word;
+    const ww = ctx.measureText(w).width;
+    const nextW = curLine.length === 0 ? ww : curLineW + gap + ww;
+    if (curLine.length > 0 && nextW > maxInnerW && lines.length < 1) {
+      lines.push(curLine);
+      curLine = [{ word: w, idx: chunkStart + i, width: ww }];
+      curLineW = ww;
+    } else {
+      curLine.push({ word: w, idx: chunkStart + i, width: ww });
+      curLineW = nextW;
+    }
+  }
+  if (curLine.length > 0) lines.push(curLine);
+
+  const lineWidths = lines.map((ln) =>
+    ln.reduce((sum, item) => sum + item.width, 0) + gap * Math.max(0, ln.length - 1),
+  );
+  const maxLineW = Math.max(...lineWidths);
+  const boxW = Math.min(width * 0.92, maxLineW + padX * 2);
+  const boxH = lines.length * lineHeight + padY * 2 - fontSize * 0.16;
   const boxX = (width - boxW) / 2;
+  // Safe top/bottom margins: keep clear of hats/heads and bottom mobile UI chrome in 9:16
   const boxY =
     position === 'top'
-      ? height * 0.055
+      ? height * (isVertical ? 0.045 : 0.04)
       : position === 'center'
         ? height * 0.5 - boxH / 2
         : isVertical
-          ? height * 0.78
-          : height * 0.835;
+          ? Math.min(height * 0.84, height - boxH - height * 0.085)
+          : Math.min(height * 0.84, height - boxH - height * 0.045);
 
-  // Backdrop plate with configurable opacity
-  if (bgOpacity > 0.01) {
-    ctx.fillStyle = palette.bg === '#F7F4EC'
-      ? hexToRgba('#161619', bgOpacity)
-      : hexToRgba('#0E1013', bgOpacity);
+  if (backdropStyle === 'gradient-scrim') {
+    const scrimTop = position === 'top' ? 0 : Math.max(0, boxY - height * 0.12);
+    const scrimBottom = position === 'top' ? Math.min(height, boxY + boxH + height * 0.10) : height;
+    const scrim = ctx.createLinearGradient(
+      0,
+      position === 'top' ? scrimTop : scrimBottom,
+      0,
+      position === 'top' ? scrimBottom : scrimTop,
+    );
+    scrim.addColorStop(0, `rgba(15, 23, 42, ${Math.max(0.76, bgOpacity)})`);
+    scrim.addColorStop(0.55, `rgba(15, 23, 42, ${Math.max(0.42, bgOpacity * 0.52)})`);
+    scrim.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    ctx.fillStyle = scrim;
+    ctx.fillRect(0, scrimTop, width, scrimBottom - scrimTop);
+  } else if (backdropStyle === 'dark-pill' && bgOpacity > 0.01) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+    ctx.shadowBlur = Math.max(12, Math.round(fontSize * 0.5));
+    ctx.shadowOffsetY = Math.max(3, Math.round(fontSize * 0.12));
+    ctx.fillStyle = `rgba(15, 23, 42, ${Math.max(0.60, Math.min(0.95, bgOpacity))})`;
     ctx.beginPath();
-    ctx.roundRect(boxX, boxY, boxW, boxH, Math.round(fontSize * 0.28));
+    ctx.roundRect(boxX, boxY, boxW, boxH, Math.round(fontSize * 0.38));
     ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = Math.max(1, fontSize * 0.03);
+    ctx.beginPath();
+    ctx.roundRect(boxX, boxY, boxW, boxH, Math.round(fontSize * 0.38));
+    ctx.stroke();
   }
 
-  const scaleX = totalTextWidth > boxW - padX * 2 ? (boxW - padX * 2) / totalTextWidth : 1;
-  let cursorX = boxX + (boxW - totalTextWidth * scaleX) / 2;
-  const textY = boxY + boxH / 2 + 1;
+  for (let li = 0; li < lines.length; li++) {
+    const ln = lines[li];
+    const lw = lineWidths[li];
+    const scaleX = lw > boxW - padX * 2 ? (boxW - padX * 2) / lw : 1;
+    let cursorX = boxX + (boxW - lw * scaleX) / 2;
+    const textY = boxY + padY + fontSize * 0.58 + li * lineHeight;
 
-  for (let i = 0; i < chunk.length; i++) {
-    const word = chunk[i].word;
-    const isCurrent = chunkStart + i === activeWordIdx;
-    const wWidth = wordWidths[i] * scaleX;
+    for (let i = 0; i < ln.length; i++) {
+      const item = ln[i];
+      const isCurrent = item.idx === activeWordIdx;
+      const wWidth = item.width * scaleX;
 
-    if (captionStyle === 'word-highlight' && isCurrent) {
-      ctx.fillStyle = highlightHex;
-      ctx.beginPath();
-      ctx.roundRect(
-        cursorX - fontSize * 0.14,
-        textY - fontSize * 0.62,
-        wWidth + fontSize * 0.28,
-        fontSize * 1.24,
-        fontSize * 0.18,
-      );
-      ctx.fill();
-      ctx.fillStyle = activeTextColor;
-    } else {
-      ctx.fillStyle = textColor;
+      if (captionStyle === 'word-highlight' && isCurrent) {
+        ctx.fillStyle = highlightHex;
+        ctx.beginPath();
+        ctx.roundRect(
+          cursorX - fontSize * 0.16,
+          textY - fontSize * 0.62,
+          wWidth + fontSize * 0.32,
+          fontSize * 1.24,
+          fontSize * 0.2,
+        );
+        ctx.fill();
+        ctx.fillStyle = activeTextColor;
+        ctx.fillText(item.word, cursorX, textY, wWidth);
+      } else {
+        if (backdropStyle === 'ink-outline') {
+          ctx.lineJoin = 'round';
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = '#1c1c1c';
+          ctx.lineWidth = Math.max(4, fontSize * 0.18);
+          ctx.strokeText(item.word, cursorX, textY, wWidth);
+        } else if (backdropStyle === 'gradient-scrim') {
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+          ctx.shadowBlur = Math.max(5, Math.round(fontSize * 0.18));
+          ctx.shadowOffsetY = 2;
+        }
+        ctx.fillStyle = textColor;
+        ctx.fillText(item.word, cursorX, textY, wWidth);
+        ctx.shadowBlur = 0;
+      }
+
+      cursorX += wWidth + gap * scaleX;
     }
-
-    ctx.fillText(word, cursorX, textY, wWidth);
-    cursorX += wWidth + gap * scaleX;
   }
 
   ctx.restore();
+}
+
+/**
+ * Renders ONLY the headline + synced captions onto a transparent canvas layer
+ * using browser HarfBuzz text shaping (with Noto Sans Tamil fallback).
+ * Used to produce crisp PNG overlays composited by FFmpeg so stock FFmpeg 4.4
+ * never misshapes Tamil conjuncts or vowel signs.
+ */
+export function renderSceneOverlayLayer(
+  ctx: CanvasRenderingContext2D,
+  project: Project,
+  scene: Scene,
+  localTime: number,
+  width: number,
+  height: number,
+): void {
+  ctx.clearRect(0, 0, width, height);
+  const palette = PALETTES[project.style];
+  const isVertical = height > width;
+  const minDim = Math.min(width, height);
+  const backdropStyle: CaptionBackdropStyle = project.captionConfig?.backdropStyle || 'dark-pill';
+  const bgOpacity = project.captionConfig?.bgOpacity ?? 0.72;
+
+  if (scene.headlineOverlay.trim()) {
+    const titleSize = Math.round(isVertical ? width * 0.056 : minDim * 0.05);
+    const captionAtTop = project.captionsEnabled && project.captionConfig?.position === 'top';
+    const titleY = captionAtTop
+      ? isVertical ? height * 0.18 : height * 0.19
+      : isVertical ? height * 0.075 : height * 0.085;
+    drawStyledHeadline(
+      ctx,
+      scene.headlineOverlay,
+      width,
+      height,
+      titleY,
+      titleSize,
+      backdropStyle,
+      palette.fontDisplay,
+      '#FFFFFF',
+      palette.accent,
+      1,
+      false,
+      bgOpacity,
+    );
+  }
+
+  if (project.captionsEnabled) {
+    drawCaptions(
+      ctx,
+      scene,
+      localTime,
+      width,
+      height,
+      project.captionStyle,
+      project.captionConfig,
+      palette,
+      isVertical,
+    );
+  }
 }
 
 let cachedBufA: HTMLCanvasElement | null = null;
@@ -813,8 +1074,32 @@ function drawSceneCanvas(
     ctx.translate(width / 2 + kbPanX, height / 2);
     ctx.scale(kbScale, kbScale);
     ctx.translate(-width / 2, -height / 2);
-    renderAnimeStoryboardCard(ctx, project, scene, width, height, localTime);
+    renderAnimeStoryboardCard(ctx, project, scene, width, height, localTime, { omitHeadline: true });
     ctx.restore();
+
+    // Render crisp un-zoomed headline with dark pill / scrim / ink outline backdrop
+    if (scene.headlineOverlay.trim()) {
+      const titleSize = Math.round(isVertical ? width * 0.056 : minDim * 0.05);
+      const captionAtTop = project.captionsEnabled && project.captionConfig?.position === 'top';
+      const titleY = captionAtTop
+        ? isVertical ? height * 0.18 : height * 0.19
+        : isVertical ? height * 0.075 : height * 0.085;
+      drawStyledHeadline(
+        ctx,
+        scene.headlineOverlay,
+        width,
+        height,
+        titleY,
+        titleSize,
+        project.captionConfig?.backdropStyle || 'dark-pill',
+        palette.fontDisplay,
+        '#FFFFFF',
+        palette.accent,
+        1,
+        false,
+        project.captionConfig?.bgOpacity ?? 0.72,
+      );
+    }
 
     if (totalDuration > 0) {
       const pct = Math.max(0, Math.min(1, globalTime / totalDuration));
@@ -935,32 +1220,49 @@ function drawSceneCanvas(
 
   // Headline overlay at top (nudge slightly lower if captions are pinned to top)
   if (scene.headlineOverlay.trim()) {
-    const titleSize = Math.round(isVertical ? width * 0.068 : height * 0.062);
+    const titleSize = Math.round(isVertical ? width * 0.062 : height * 0.056);
     const captionAtTop = project.captionsEnabled && project.captionConfig?.position === 'top';
     const titleY = captionAtTop
       ? isVertical ? height * 0.21 : height * 0.22
-      : isVertical ? height * 0.14 : height * 0.145;
+      : isVertical ? height * 0.105 : height * 0.11;
     const titleReveal = isWhiteboard ? Math.min(1, localTime / 0.55) : Math.min(1, localTime / 0.25);
 
-    ctx.save();
-    ctx.globalAlpha = titleReveal;
-    ctx.font = `700 ${titleSize}px ${palette.fontDisplay}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = palette.headlineColor;
-
-    const textW = ctx.measureText(scene.headlineOverlay).width;
-    ctx.strokeStyle = palette.accent;
-    ctx.lineWidth = Math.max(2.5, titleSize * 0.08);
-    ctx.lineCap = 'round';
-    const ulW = Math.min(width * 0.72, textW * 0.92) * titleReveal;
-    ctx.beginPath();
-    ctx.moveTo(width / 2 - ulW / 2, titleY + titleSize * 0.68);
-    ctx.lineTo(width / 2 + ulW / 2, titleY + titleSize * 0.68);
-    ctx.stroke();
-
-    ctx.fillText(scene.headlineOverlay, width / 2, titleY, width * 0.84);
-    ctx.restore();
+    if (project.style === 'whiteboard') {
+      // Whiteboard keeps crisp ink-on-paper look with subtle accent underline
+      ctx.save();
+      ctx.globalAlpha = titleReveal;
+      ctx.font = `700 ${titleSize}px ${palette.fontDisplay}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = palette.headlineColor;
+      const textW = ctx.measureText(scene.headlineOverlay).width;
+      ctx.strokeStyle = palette.accent;
+      ctx.lineWidth = Math.max(2.5, titleSize * 0.08);
+      ctx.lineCap = 'round';
+      const ulW = Math.min(width * 0.72, textW * 0.92) * titleReveal;
+      ctx.beginPath();
+      ctx.moveTo(width / 2 - ulW / 2, titleY + titleSize * 0.68);
+      ctx.lineTo(width / 2 + ulW / 2, titleY + titleSize * 0.68);
+      ctx.stroke();
+      ctx.fillText(scene.headlineOverlay, width / 2, titleY, width * 0.84);
+      ctx.restore();
+    } else {
+      drawStyledHeadline(
+        ctx,
+        scene.headlineOverlay,
+        width,
+        height,
+        titleY,
+        titleSize,
+        project.captionConfig?.backdropStyle || 'dark-pill',
+        palette.fontDisplay,
+        palette.headlineColor,
+        palette.accent,
+        titleReveal,
+        true,
+        project.captionConfig?.bgOpacity ?? 0.72,
+      );
+    }
   }
 
   // Stickman & Prop spatial layout (single, duo, or multi-character group dialogue)
@@ -1334,14 +1636,15 @@ export function renderAnimeStoryboardCard(
   width: number,
   height: number,
   localTime = 0,
+  opts?: { omitHeadline?: boolean },
 ): void {
   const isVertical = height > width;
   const minDim = Math.min(width, height);
   const seedHash = scene.id.split('').reduce((a, c) => a + c.charCodeAt(0), 0);
 
-  // If the painted Mediterranean coastal village background is loaded, render 2.5D storyboard mode!
+  // If the painted Mediterranean coastal village background (or custom uploaded background) is loaded, render 2.5D storyboard mode!
   const settingMeta = getVillageSetting(scene.setting);
-  const bgImg = getCachedImage(settingMeta.backgroundUrl);
+  const bgImg = getCachedImage(resolveSceneBackgroundUrl(scene));
   if (bgImg) {
     ctx.save();
     // Cover-crop background cleanly
@@ -1383,11 +1686,12 @@ export function renderAnimeStoryboardCard(
 
     if (sceneCastIds.length > 0) {
       const count = sceneCastIds.length;
-      const baseRigH = Math.round(height * (isVertical ? 0.36 : 0.50));
+      const baseRigH = Math.round(height * (isVertical ? 0.34 : 0.48));
       const spacing = Math.min(width * 0.27, (width * 0.78) / Math.max(1, count));
       const totalSpan = spacing * (count - 1);
       const startX = width / 2 - totalSpan / 2;
-      const streetGroundY = height * (isVertical ? 0.80 : 0.84);
+      // Ground baseline locked cleanly above bottom caption safe zone in both 16:9 and 9:16
+      const streetGroundY = height * (isVertical ? 0.75 : 0.80);
 
       for (let i = 0; i < count; i++) {
         const id = sceneCastIds[i];
@@ -1464,26 +1768,35 @@ export function renderAnimeStoryboardCard(
       }
     }
 
-    // Headline at top
+    // Headline at top (skipped when rendered as a separate un-zoomed HarfBuzz PNG overlay)
     const pad = minDim * 0.04;
-    if (scene.headlineOverlay.trim()) {
-      const titleSize = Math.round(minDim * 0.052);
-      ctx.font = `700 ${titleSize}px "Manrope", system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillStyle = 'rgba(15, 18, 22, 0.52)';
-      ctx.fillText(scene.headlineOverlay, width / 2 + 2, pad + 14);
-      ctx.fillStyle = '#FFF9EC';
-      ctx.fillText(scene.headlineOverlay, width / 2, pad + 12);
+    if (!opts?.omitHeadline && scene.headlineOverlay.trim()) {
+      const titleSize = Math.round(isVertical ? width * 0.056 : minDim * 0.05);
+      const titleY = isVertical ? height * 0.075 : height * 0.085;
+      drawStyledHeadline(
+        ctx,
+        scene.headlineOverlay,
+        width,
+        height,
+        titleY,
+        titleSize,
+        project.captionConfig?.backdropStyle || 'dark-pill',
+        '"Manrope", "Noto Sans Tamil", system-ui, sans-serif',
+        '#FFFFFF',
+        '#E5A00D',
+        1,
+        false,
+        project.captionConfig?.bgOpacity ?? 0.72,
+      );
     }
 
-    // Setting + shot strip at bottom-left
-    const shotText = `${settingMeta.label.toUpperCase()}  ·  ${(scene.villageCamera || scene.cameraShot || 'medium tracking').replace(/_/g, ' ').toUpperCase()}`;
-    ctx.font = `600 ${Math.max(10, Math.round(minDim * 0.018))}px "JetBrains Mono", monospace`;
+    // Setting + shot strip tucked above bottom safe edge
+    const shotText = `${(scene.customBackground ? scene.customBackground.replace(/\.[^.]+$/, '') : settingMeta.label).toUpperCase()}  ·  ${(scene.villageCamera || scene.cameraShot || 'medium tracking').replace(/_/g, ' ').toUpperCase()}`;
+    ctx.font = `600 ${Math.max(10, Math.round(minDim * 0.017))}px "JetBrains Mono", monospace`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillStyle = 'rgba(255, 250, 235, 0.86)';
-    ctx.fillText(shotText.slice(0, 62), pad + 8, height - pad - 4);
+    ctx.fillStyle = 'rgba(255, 250, 235, 0.84)';
+    ctx.fillText(shotText.slice(0, 62), pad + 8, height - (isVertical ? height * 0.025 : pad * 0.6));
     ctx.restore();
     return;
   }
@@ -1691,25 +2004,34 @@ export function renderAnimeStoryboardCard(
   ctx.moveTo(width - pad - corner, height - pad); ctx.lineTo(width - pad, height - pad); ctx.lineTo(width - pad, height - pad - corner);
   ctx.stroke();
 
-  // Headline at top
-  if (scene.headlineOverlay.trim()) {
-    const titleSize = Math.round(minDim * 0.052);
-    ctx.font = `700 ${titleSize}px "Manrope", system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillStyle = 'rgba(20, 21, 26, 0.35)';
-    ctx.fillText(scene.headlineOverlay, width / 2 + 2, pad + 14);
-    ctx.fillStyle = '#FFF9EC';
-    ctx.fillText(scene.headlineOverlay, width / 2, pad + 12);
+  // Headline at top (skipped when rendered as a separate un-zoomed HarfBuzz PNG overlay)
+  if (!opts?.omitHeadline && scene.headlineOverlay.trim()) {
+    const titleSize = Math.round(isVertical ? width * 0.056 : minDim * 0.05);
+    const titleY = isVertical ? height * 0.075 : height * 0.085;
+    drawStyledHeadline(
+      ctx,
+      scene.headlineOverlay,
+      width,
+      height,
+      titleY,
+      titleSize,
+      project.captionConfig?.backdropStyle || 'dark-pill',
+      '"Manrope", "Noto Sans Tamil", system-ui, sans-serif',
+      '#FFFFFF',
+      '#E5A00D',
+      1,
+      false,
+      project.captionConfig?.bgOpacity ?? 0.72,
+    );
   }
 
   // Subtle storyboard camera-shot strip at bottom
   const shotText = `${(scene.cameraShot || 'medium shot').toUpperCase()}  ·  ${project.title}`;
-  ctx.font = `600 ${Math.max(11, Math.round(minDim * 0.02))}px "JetBrains Mono", monospace`;
+  ctx.font = `600 ${Math.max(11, Math.round(minDim * 0.018))}px "JetBrains Mono", monospace`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'bottom';
   ctx.fillStyle = 'rgba(255, 250, 235, 0.85)';
-  ctx.fillText(shotText.slice(0, 56), pad + 10, height - pad - 8);
+  ctx.fillText(shotText.slice(0, 56), pad + 10, height - (isVertical ? height * 0.025 : pad * 0.6));
 
   ctx.restore();
 }
