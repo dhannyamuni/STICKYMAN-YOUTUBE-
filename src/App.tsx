@@ -38,6 +38,7 @@ import { ScriptPanel, type VideoProviderMeta } from './components/ScriptPanel.ts
 import { StageAndTimeline } from './components/StageAndTimeline.tsx';
 import { AudioExportPanel } from './components/AudioExportPanel.tsx';
 import { CharactersGalleryView } from './components/CharactersGalleryView.tsx';
+import { RoundtableStageView } from './components/RoundtableStageView.tsx';
 import { RendersView } from './components/RendersView.tsx';
 import { SetupView } from './components/SetupView.tsx';
 import { CharacterLibraryDrawer } from './components/CharacterLibraryDrawer.tsx';
@@ -85,11 +86,13 @@ function downloadTextFile(filename: string, content: string, mime: string): void
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>(() =>
-    typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '') === '/characters'
-      ? 'characters'
-      : 'studio',
-  );
+  const [activeTab, setActiveTab] = useState<StudioTab>(() => {
+    if (typeof window === 'undefined') return 'studio';
+    const p = window.location.pathname.replace(/\/+$/, '');
+    if (p === '/characters') return 'characters';
+    if (p === '/roundtable') return 'roundtable';
+    return 'studio';
+  });
   const [project, setProject] = useState<Project>(loadInitialProject);
   const [selectedSceneId, setSelectedSceneId] = useState<string | null>(
     () => loadInitialProject().scenes[0]?.id || null,
@@ -1754,6 +1757,8 @@ export default function App() {
           />
         </div>
       )}
+
+      {activeTab === 'roundtable' && <RoundtableStageView />}
 
       {activeTab === 'characters' && <CharactersGalleryView />}
 

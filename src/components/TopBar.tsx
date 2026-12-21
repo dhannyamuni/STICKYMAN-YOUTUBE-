@@ -1,4 +1,4 @@
-export type StudioTab = 'studio' | 'characters' | 'renders' | 'setup';
+export type StudioTab = 'studio' | 'roundtable' | 'characters' | 'renders' | 'setup';
 
 interface TopBarProps {
   activeTab: StudioTab;
@@ -23,6 +23,7 @@ export function TopBar({
 }: TopBarProps) {
   const navItems: Array<{ id: StudioTab; label: string }> = [
     { id: 'studio', label: 'Studio' },
+    { id: 'roundtable', label: 'Roundtable' },
     { id: 'characters', label: 'Characters' },
     { id: 'renders', label: 'Renders' },
     { id: 'setup', label: 'Setup' },
