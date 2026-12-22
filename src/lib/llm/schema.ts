@@ -29,7 +29,11 @@ export const VALID_VILLAGE_CAMERAS = new Set<VillageCameraShot>([
 
 export const VALID_POSES = new Set<StickmanPose>([
   'idle',
+  'walking',
+  'sitting',
   'happy',
+  'sad',
+  'angry',
   'thinking',
   'shocked',
   'pointing',

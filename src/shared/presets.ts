@@ -41,7 +41,11 @@ export const VISUAL_STYLES: Array<{
 
 export const STICKMAN_POSES: Array<{ id: StickmanPose; label: string }> = [
   { id: 'idle', label: 'Idle' },
+  { id: 'walking', label: 'Walking' },
+  { id: 'sitting', label: 'Sitting' },
   { id: 'happy', label: 'Happy' },
+  { id: 'sad', label: 'Sad' },
+  { id: 'angry', label: 'Angry' },
   { id: 'thinking', label: 'Thinking' },
   { id: 'shocked', label: 'Shocked' },
   { id: 'pointing', label: 'Pointing' },

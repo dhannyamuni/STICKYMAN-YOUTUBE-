@@ -1,6 +1,16 @@
 export type MouthShape = 'closed' | 'smile' | 'talk_o' | 'talk_wide';
 
-export type RigActionMode = 'idle' | 'walk' | 'talk' | 'wave' | 'happy' | 'action';
+export type RigActionMode =
+  | 'idle'
+  | 'walk'
+  | 'talk'
+  | 'wave'
+  | 'happy'
+  | 'thinking'
+  | 'shocked'
+  | 'sad'
+  | 'angry'
+  | 'action';
 
 export type RigExpression = 'neutral' | 'happy' | 'focused' | 'raised';
 

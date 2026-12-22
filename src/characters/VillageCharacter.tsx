@@ -37,7 +37,10 @@ export function VillageCharacter({
   instanceId,
 }: VillageCharacterProps) {
   const rig = getVillageRig(id);
-  if (!rig) return null;
+  if (!rig) {
+    console.warn(`[VillageCharacter] Unknown rig id "${id}" — character will not be rendered.`);
+    return null;
+  }
   return (
     <RigCharacter
       rig={rig}

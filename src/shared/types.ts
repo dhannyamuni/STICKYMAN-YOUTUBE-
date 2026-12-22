@@ -4,7 +4,11 @@ export type VisualStyle = 'whiteboard' | 'stickman-bw' | 'retro-crt';
 
 export type StickmanPose =
   | 'idle'
+  | 'walking'
+  | 'sitting'
   | 'happy'
+  | 'sad'
+  | 'angry'
   | 'thinking'
   | 'shocked'
   | 'pointing'

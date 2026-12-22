@@ -1,5 +1,5 @@
 import type { Project, RenderJobStatus } from '../shared/types.ts';
-import { renderFrame } from '../engine/renderer.ts';
+import { ensureSceneAssetsReady, renderFrame } from '../engine/renderer.ts';
 
 export interface RunRenderOptions {
   project: Project;
@@ -26,7 +26,8 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
     exportQuality === 'draft'
       ? project.aspectRatio === '9:16' ? 1280 : 720
       : project.aspectRatio === '9:16' ? 1920 : 1080;
-  const jpegQuality = exportQuality === 'high' ? 0.96 : exportQuality === 'draft' ? 0.82 : 0.9;
+  const usePng = exportQuality === 'high';
+  const jpegQuality = exportQuality === 'draft' ? 0.88 : 0.95;
 
   const startRes = await fetch('/api/render/start', {
     method: 'POST',
@@ -78,8 +79,11 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
       }
 
       const timeSec = i / fps;
+      await ensureSceneAssetsReady(project, timeSec);
       renderFrame(ctx, project, timeSec, width, height);
-      const dataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
+      const dataUrl = usePng
+        ? canvas.toDataURL('image/png')
+        : canvas.toDataURL('image/jpeg', jpegQuality);
       batch.push({ index: i, dataUrl });
 
       if (batch.length >= batchSize || i === totalFrames - 1) {

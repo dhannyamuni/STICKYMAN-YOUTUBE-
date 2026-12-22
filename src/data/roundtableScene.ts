@@ -1,4 +1,5 @@
 import type { MouthShape, RigActionMode, RigExpression } from '../characters/types.ts';
+import { sampleWordLipSync } from '../shared/subtitles.ts';
 
 export type RoundtableCastId =
   | 'baker'
@@ -362,39 +363,14 @@ export function getCastSlot(id: RoundtableCastId): RoundtableCastSlot {
   return ROUNDTABLE_CAST.find((c) => c.id === id) || ROUNDTABLE_CAST[0];
 }
 
-function sampleLipSyncMouth(
-  word: string,
-  wordProgress: number,
-  localTime: number,
-  style: RoundtableBeat['mouthStyle'],
-): MouthShape {
-  if (!word) return 'smile';
-  // Brief consonant closure between words/syllables for snappy comedic lip-sync
-  if (wordProgress > 0.88 && /[,.!?—-]$/.test(word)) return 'closed';
-  if (/[!—]$/.test(word) && wordProgress > 0.25 && wordProgress < 0.72) return 'talk_wide';
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
+}
 
-  const hasWideVowel = /[aeiouAEIOU]/.test(word);
-  const isRoundVowel = /[oOuUwW]/.test(word);
-  const cycle = Math.sin(localTime * (style === 'rapid-banter' || style === 'curious' ? 24 : style === 'deadpan' ? 14 : 19));
-
-  if (style === 'deadpan') {
-    if (cycle > 0.35) return isRoundVowel ? 'talk_o' : 'talk_wide';
-    if (cycle < -0.55) return 'closed';
-    return 'talk_o';
-  }
-  if (style === 'laugh-talk' || style === 'punchline') {
-    if (cycle > 0.2) return 'talk_wide';
-    if (cycle < -0.6) return 'smile';
-    return 'talk_o';
-  }
-  if (style === 'big-story') {
-    if (cycle > 0.15) return hasWideVowel ? 'talk_wide' : 'talk_o';
-    if (cycle < -0.55) return 'closed';
-    return isRoundVowel ? 'talk_o' : 'talk_wide';
-  }
-  if (cycle > 0.25) return 'talk_wide';
-  if (cycle < -0.5) return 'closed';
-  return 'talk_o';
+function easeInOutQuad(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
 }
 
 export interface CharacterStageSample {
@@ -441,62 +417,81 @@ export function sampleRoundtableAtTime(timeSec: number): RoundtableSample {
 
   const characters = {} as Record<RoundtableCastId, CharacterStageSample>;
 
+  // Smooth fade-in/out envelopes so bounce & beat transitions don't snap instantly
+  const beatElapsed = t - win.startSec;
+  const beatRemaining = win.endSec - t;
+  const beatEnvelope = Math.min(easeOutCubic(beatElapsed / 0.18), easeOutCubic(beatRemaining / 0.14));
+  const pauseElapsed = Math.max(0, t - win.startSec);
+  const pauseProgress = beat.pauseBeforeSec > 0 ? Math.min(1, pauseElapsed / beat.pauseBeforeSec) : 1;
+  const speakElapsed = Math.max(0, t - win.speakStartSec);
+  const speakEaseIn = easeOutCubic(speakElapsed / 0.16);
+  const tailElapsed = Math.max(0, t - win.speakEndSec);
+  const tailDuration = Math.max(0.18, win.endSec - win.speakEndSec);
+  const tailEaseIn = easeOutCubic(tailElapsed / 0.16);
+  const tailEaseOut = easeOutCubic((tailDuration - tailElapsed) / 0.24);
+  const laughEnvelope = Math.min(tailEaseIn, tailEaseOut);
+
   for (const slot of ROUNDTABLE_CAST) {
     const isSpeaker = slot.id === beat.speakerId;
 
     if (inLaughTail && beat.groupLaughAfter) {
-      // Everyone bursts out laughing together right after punchlines!
+      // Everyone bursts out laughing together right after punchlines with smooth rise/settle!
       const laughPhase = Math.sin(t * 14 + slot.leftPct * 0.12);
+      const rawBounce = -Math.abs(Math.sin(t * 11 + slot.leftPct * 0.15)) * (slot.id === 'school-kid' ? 11 : 6);
       characters[slot.id] = {
         id: slot.id,
-        mode: 'happy',
+        mode: tailElapsed < 0.08 && isSpeaker ? beat.speakerMode : 'happy',
         expression: 'happy',
         mouth: laughPhase > -0.15 ? 'talk_wide' : 'smile',
         isSpeaking: false,
-        extraBounceY: -Math.abs(Math.sin(t * 11 + slot.leftPct * 0.15)) * (slot.id === 'school-kid' ? 11 : 6),
+        extraBounceY: rawBounce * laughEnvelope,
       };
       continue;
     }
 
     if (isSpeaker) {
       if (inPauseBefore) {
-        // Comedic anticipation beat right before delivering the line
+        // Comedic anticipation beat eased gently before delivering the line
+        const anticipationDip = -2.4 * easeInOutQuad(pauseProgress);
         characters[slot.id] = {
           id: slot.id,
           mode: 'idle',
           expression: beat.speakerExpression === 'focused' ? 'focused' : 'raised',
           mouth: 'closed',
           isSpeaking: false,
-          extraBounceY: -2,
+          extraBounceY: anticipationDip,
         };
       } else if (!inLaughTail) {
-        const mouth = sampleLipSyncMouth(activeWord, wordProgress, t, beat.mouthStyle);
+        const { mouth } = sampleWordLipSync(activeWord, wordProgress, t, beat.mouthStyle);
+        const speakBounce = slot.id === 'school-kid' ? -Math.abs(Math.sin(t * 10)) * 7 * speakEaseIn : 0;
+        const preBlend = speakElapsed < 0.14 ? -2.4 * (1 - easeOutCubic(speakElapsed / 0.14)) : 0;
         characters[slot.id] = {
           id: slot.id,
           mode: beat.speakerMode,
           expression: beat.speakerExpression,
           mouth,
           isSpeaking: true,
-          extraBounceY: slot.id === 'school-kid' ? -Math.abs(Math.sin(t * 10)) * 7 : 0,
+          extraBounceY: preBlend + speakBounce,
         };
       } else {
+        const settleBounce = slot.id === 'school-kid' ? -Math.abs(Math.sin(t * 10)) * 4 * (1 - tailEaseIn) : 0;
         characters[slot.id] = {
           id: slot.id,
-          mode: 'happy',
+          mode: tailElapsed < 0.1 ? beat.speakerMode : 'happy',
           expression: 'happy',
           mouth: 'smile',
           isSpeaking: false,
-          extraBounceY: 0,
+          extraBounceY: settleBounce,
         };
       }
       continue;
     }
 
-    // Listening character reaction
+    // Listening character reaction with smooth bounce envelope
     const reaction = beat.reactions[slot.id];
     if (reaction) {
       const bounce = reaction.bounceAmp
-        ? -Math.abs(Math.sin(t * (reaction.bounceFreq || 8) + slot.leftPct * 0.1)) * reaction.bounceAmp
+        ? -Math.abs(Math.sin(t * (reaction.bounceFreq || 8) + slot.leftPct * 0.1)) * reaction.bounceAmp * beatEnvelope
         : 0;
       characters[slot.id] = {
         id: slot.id,
@@ -504,7 +499,7 @@ export function sampleRoundtableAtTime(timeSec: number): RoundtableSample {
         expression: reaction.expression,
         mouth: reaction.mouth,
         isSpeaking: false,
-        extraBounceY: bounce + (reaction.extraBobY || 0),
+        extraBounceY: bounce + (reaction.extraBobY || 0) * beatEnvelope,
       };
     } else {
       characters[slot.id] = {

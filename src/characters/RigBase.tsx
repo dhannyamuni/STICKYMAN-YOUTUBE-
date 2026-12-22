@@ -130,6 +130,43 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     headTilt = g2 * 3.6;
     leftArm = { upper: -28 + g * 10, elbow: -46 + g2 * 12 };
     rightArm = { upper: 28 - g * 10, elbow: 42 - g2 * 12 };
+  } else if (mode === 'thinking') {
+    bobY = breath * 1.2;
+    torsoTilt = 2.5;
+    headTilt = 8 + Math.sin(timeSec * 2.0) * 2.4;
+    eyebrowMood = state.expression ?? 'focused';
+    leftArm = { upper: 22, elbow: 28 };
+    rightArm = { upper: -54, elbow: -108 + Math.sin(timeSec * 3.2) * 3 };
+  } else if (mode === 'shocked') {
+    const tremor = Math.sin(timeSec * 22) * 1.1;
+    bobY = -3;
+    torsoTilt = -6 + tremor * 0.6;
+    headTilt = -7 + tremor;
+    eyebrowMood = state.expression ?? 'raised';
+    mouth = state.mouth ?? (isTalking ? mouth : 'talk_o');
+    leftArm = { upper: 118, elbow: -26 + tremor };
+    rightArm = { upper: -118, elbow: 26 - tremor };
+    leftLeg = { upper: 12, elbow: -4 };
+    rightLeg = { upper: -12, elbow: 4 };
+  } else if (mode === 'sad') {
+    const sigh = Math.sin(timeSec * 1.5) * 1.8;
+    bobY = 2.5 + sigh * 0.5;
+    torsoTilt = 5.5 + sigh * 0.4;
+    headTilt = 11 + sigh * 0.8;
+    eyebrowMood = state.expression ?? 'focused';
+    mouth = state.mouth ?? (isTalking ? mouth : 'closed');
+    leftArm = { upper: 6, elbow: 4 };
+    rightArm = { upper: -6, elbow: -4 };
+  } else if (mode === 'angry') {
+    const tense = Math.sin(timeSec * 16) * 1.0;
+    bobY = 1;
+    torsoTilt = 5 + tense * 0.4;
+    headTilt = -5 + tense * 0.5;
+    eyebrowMood = state.expression ?? 'focused';
+    leftArm = { upper: 36 + tense, elbow: 68 };
+    rightArm = { upper: -36 - tense, elbow: -68 };
+    leftLeg = { upper: 11, elbow: -3 };
+    rightLeg = { upper: -11, elbow: 3 };
   }
 
   let pose: RigPose = {
@@ -153,8 +190,8 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     pose = def.computePose(timeSec, mode, pose, state);
   }
 
-  // Deterministic subtle forearm talk gestures whenever isSpeaking is true (even over idle/action)
-  if (isTalking && mode !== 'talk' && mode !== 'happy') {
+  // Deterministic subtle forearm talk gestures when speaking over idle/walk (skip 'action' so held props never jitter)
+  if (isTalking && mode !== 'talk' && mode !== 'happy' && mode !== 'action' && mode !== 'thinking' && mode !== 'shocked') {
     const tg = Math.sin(timeSec * 7.8) * 6;
     pose = {
       ...pose,
@@ -167,6 +204,12 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
         upper: pose.rightArm.upper,
         elbow: pose.rightArm.elbow - tg * 0.85,
       },
+    };
+  } else if (isTalking && mode === 'action') {
+    // Keep held props steady while adding subtle natural head nod while speaking
+    pose = {
+      ...pose,
+      headTilt: pose.headTilt + Math.sin(timeSec * 4.2) * 1.6,
     };
   }
 
@@ -669,10 +712,13 @@ export function serializeRigSvg(
   def: VillageRigDef,
   state: RigState = {},
   uidPrefix = def.id,
+  rasterScale = 2,
 ): string {
   const geom = getRigGeometry(def);
   const tree = buildRigSvgNode(def, state, uidPrefix);
-  return `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${geom.viewBoxWidth} ${geom.viewBoxHeight}" width="${geom.viewBoxWidth}" height="${geom.viewBoxHeight}" stroke-linecap="round" stroke-linejoin="round">${serializeSvgNode(tree)}</svg>`;
+  const outW = Math.round(geom.viewBoxWidth * rasterScale);
+  const outH = Math.round(geom.viewBoxHeight * rasterScale);
+  return `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${geom.viewBoxWidth} ${geom.viewBoxHeight}" width="${outW}" height="${outH}" stroke-linecap="round" stroke-linejoin="round">${serializeSvgNode(tree)}</svg>`;
 }
 
 /** Export a crisp 2x transparent PNG of a single deterministic rig pose */

@@ -138,27 +138,51 @@ export function drawProp(
       ];
       let drawn = 0;
       const total = 12;
+      const segSpan = 0.8 / total;
       for (const stack of stacks) {
         for (let i = 0; i < stack.count; i++) {
-          const threshold = drawn / total;
-          if (p >= threshold) {
+          const startFrac = drawn * segSpan;
+          const endFrac = startFrac + segSpan * 1.35;
+          const localF = applyDash(r * 1.05, startFrac, endFrac);
+          if (localF > 0) {
+            const ease = 1 - Math.pow(1 - localF, 3);
             const y = r * 0.48 - i * r * 0.14;
+            ctx.save();
+            ctx.globalAlpha = Math.min(1, ease * 1.15);
+            ctx.translate(stack.x, y);
+            ctx.scale(0.65 + 0.35 * ease, 0.65 + 0.35 * ease);
             ctx.fillStyle = i === stack.count - 1 ? colors.fillSoft : 'transparent';
             ctx.beginPath();
-            ctx.ellipse(stack.x, y, r * 0.2, r * 0.08, 0, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.ellipse(0, 0, r * 0.2, r * 0.08, 0, 0, Math.PI * 2);
+            if (localF > 0.7) ctx.fill();
             ctx.stroke();
-            nib = { x: stack.x + r * 0.16, y };
+            ctx.restore();
+            if (p < 0.82 && localF < 1) {
+              const ang = localF * Math.PI * 2;
+              nib = {
+                x: stack.x + Math.cos(ang) * r * 0.2,
+                y: y + Math.sin(ang) * r * 0.08,
+              };
+            }
           }
           drawn++;
         }
       }
-      if (p > 0.8) {
+      const fTrend = applyDash(r * 1.6, 0.78, 1.0);
+      if (fTrend > 0) {
         ctx.strokeStyle = colors.accent;
         ctx.beginPath();
         ctx.moveTo(-r * 0.5, r * 0.05);
         ctx.quadraticCurveTo(-r * 0.05, -r * 0.2, r * 0.48, -r * 0.58);
         ctx.stroke();
+        if (p < 1) {
+          const t = fTrend;
+          const inv = 1 - t;
+          nib = {
+            x: inv * inv * (-r * 0.5) + 2 * inv * t * (-r * 0.05) + t * t * (r * 0.48),
+            y: inv * inv * (r * 0.05) + 2 * inv * t * (-r * 0.2) + t * t * (-r * 0.58),
+          };
+        }
       }
       break;
     }
@@ -262,8 +286,9 @@ export function drawProp(
 
     case 'rocket': {
       const hover = Math.sin(timeSec * 6) * r * 0.04;
+      const tilt = Math.PI * 0.14;
       ctx.translate(0, hover);
-      ctx.rotate(Math.PI * 0.14);
+      ctx.rotate(tilt);
       const f = applyDash(r * 4.2, 0, 0.7);
       if (f > 0) {
         ctx.beginPath();
@@ -282,7 +307,14 @@ export function drawProp(
         ctx.lineTo(r * 0.46, r * 0.42);
         ctx.lineTo(r * 0.24, r * 0.35);
         ctx.stroke();
-        if (p < 0.7) nib = { x: r * 0.25, y: 0 };
+        if (p < 0.7) {
+          // Convert local rocket point back to prop-origin coordinates
+          const lx = r * 0.25;
+          const ly = -r * 0.55 + r * 0.8 * f;
+          const c = Math.cos(tilt);
+          const s = Math.sin(tilt);
+          nib = { x: lx * c - ly * s, y: lx * s + ly * c + hover };
+        }
       }
       if (p > 0.6) {
         ctx.setLineDash([]);
@@ -344,7 +376,12 @@ export function drawProp(
         }
         ctx.closePath();
         ctx.stroke();
-        if (p < 0.8) nib = { x: r * 0.55, y: 0 };
+        if (p < 0.8) {
+          // Convert local gear perimeter point back to prop-origin coordinates
+          const localAng = f * Math.PI * 2;
+          const worldAng = localAng + spin;
+          nib = { x: Math.cos(worldAng) * r * 0.55, y: Math.sin(worldAng) * r * 0.55 };
+        }
       }
       if (p > 0.7) {
         ctx.setLineDash([]);

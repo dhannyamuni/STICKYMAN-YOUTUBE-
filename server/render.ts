@@ -38,7 +38,9 @@ interface InternalRenderSession {
   autoDucking: boolean;
   scenes: Scene[];
   framesDir: string;
+  frameFormat: 'jpg' | 'png' | null;
   receivedFrames: number;
+  receivedFrameIndices: Set<number>;
   status: RenderJobStatus;
   createdAt: string;
 }
@@ -97,7 +99,9 @@ export function startRenderSession(params: {
     autoDucking: Boolean(params.autoDucking),
     scenes: params.scenes || [],
     framesDir,
+    frameFormat: null,
     receivedFrames: 0,
+    receivedFrameIndices: new Set<number>(),
     createdAt: new Date().toISOString(),
     status: {
       id,
@@ -124,12 +128,26 @@ export function appendRenderFrames(
 
   for (const frame of frames) {
     const idx = Number(frame.index);
-    if (!Number.isInteger(idx) || idx < 0 || idx >= session.totalFrames + 10) continue;
-    const base64 = frame.dataUrl.replace(/^data:image\/(jpeg|jpg|png);base64,/, '');
+    if (!Number.isInteger(idx) || idx < 0 || idx >= session.totalFrames + 10) {
+      console.warn(`[render:${session.id}] Ignored out-of-range frame index: ${frame.index}`);
+      continue;
+    }
+    const isPng = /^data:image\/png;base64,/i.test(frame.dataUrl);
+    const fmt: 'jpg' | 'png' = isPng ? 'png' : 'jpg';
+    if (session.frameFormat === null) {
+      session.frameFormat = fmt;
+    } else if (session.frameFormat !== fmt) {
+      throw new Error(`Mixed frame formats received (${session.frameFormat} vs ${fmt}) in render job ${session.id}.`);
+    }
+    const base64 = frame.dataUrl.replace(/^data:image\/(jpeg|jpg|png);base64,/i, '');
     const buf = Buffer.from(base64, 'base64');
-    const filename = `frame_${String(idx + 1).padStart(6, '0')}.jpg`;
+    if (buf.length === 0) {
+      throw new Error(`Received empty image payload for frame index ${idx}.`);
+    }
+    const filename = `frame_${String(idx + 1).padStart(6, '0')}.${fmt}`;
     fs.writeFileSync(path.join(session.framesDir, filename), buf);
-    session.receivedFrames = Math.max(session.receivedFrames, idx + 1);
+    session.receivedFrameIndices.add(idx);
+    session.receivedFrames = session.receivedFrameIndices.size;
   }
 
   const pct = Math.min(72, Math.round((session.receivedFrames / session.totalFrames) * 72));
@@ -245,12 +263,27 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     fs.writeFileSync(srtPath, formatSrt(trimmedScenes), 'utf-8');
     fs.writeFileSync(vttPath, formatVtt(trimmedScenes), 'utf-8');
 
+    // Contiguous frame gap check before invoking FFmpeg
+    const missingIndices: number[] = [];
+    for (let i = 0; i < session.totalFrames; i++) {
+      if (!session.receivedFrameIndices.has(i)) {
+        missingIndices.push(i);
+      }
+    }
+    if (missingIndices.length > 0) {
+      const sample = missingIndices.slice(0, 8).join(', ');
+      throw new Error(
+        `Render aborted: ${missingIndices.length} missing frame(s) out of ${session.totalFrames} (indices: ${sample}${missingIndices.length > 8 ? ', ...' : ''}).`,
+      );
+    }
+
+    const ext = session.frameFormat === 'png' ? 'png' : 'jpg';
     const args: string[] = [
       '-y',
       '-framerate',
       String(session.fps),
       '-i',
-      path.join(session.framesDir, 'frame_%06d.jpg'),
+      path.join(session.framesDir, `frame_%06d.${ext}`),
     ];
 
     // Collect audio inputs safely
@@ -260,7 +293,8 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     const sfxMixLabels: string[] = [];
 
     let sceneCursorMs = 0;
-    for (const scene of trimmedScenes) {
+    for (let si = 0; si < trimmedScenes.length; si++) {
+      const scene = trimmedScenes[si];
       if (scene.audioFilename) {
         const voicePath = safeResolveInside(TEMP_TTS_DIR, scene.audioFilename);
         if (voicePath && fs.existsSync(voicePath)) {
@@ -271,12 +305,17 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
           );
           voiceMixLabels.push(`[${lbl}]`);
           nextInputIdx++;
+        } else {
+          console.warn(
+            `[render:${session.id}] Missing voiceover file "${scene.audioFilename}" for scene ${si + 1} (${scene.id}).`,
+          );
         }
       }
 
       if (scene.sfxCue && scene.sfxCue !== 'none') {
         if (scene.sfxCue.startsWith('sfx:')) {
-          const sfxFile = safeResolveInside(ASSETS_SFX_DIR, scene.sfxCue.slice(4));
+          const sfxName = scene.sfxCue.slice(4);
+          const sfxFile = safeResolveInside(ASSETS_SFX_DIR, sfxName);
           if (sfxFile && fs.existsSync(sfxFile)) {
             args.push('-i', sfxFile);
             const lbl = `s${nextInputIdx}`;
@@ -285,6 +324,10 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             );
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
+          } else {
+            console.warn(
+              `[render:${session.id}] Missing custom SFX file "${sfxName}" for scene ${si + 1} (${scene.id}).`,
+            );
           }
         } else {
           const lavfi = getBuiltinSfxLavfi(scene.sfxCue);
@@ -296,6 +339,10 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             );
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
+          } else {
+            console.warn(
+              `[render:${session.id}] Unknown built-in sfxCue "${scene.sfxCue}" for scene ${si + 1} (${scene.id}).`,
+            );
           }
         }
       }
@@ -310,6 +357,8 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       if (bgmPath && fs.existsSync(bgmPath)) {
         args.push('-stream_loop', '-1', '-i', bgmPath);
         bgmInputIdx = nextInputIdx++;
+      } else {
+        console.warn(`[render:${session.id}] Missing BGM track "${session.bgmTrack}" in /assets/bgm/.`);
       }
     }
 

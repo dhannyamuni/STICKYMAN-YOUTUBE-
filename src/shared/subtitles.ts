@@ -31,6 +31,70 @@ export function estimateWordTimings(narration: string, durationSec: number): Wor
   });
 }
 
+export type LipSyncStyle =
+  | 'default'
+  | 'big-story'
+  | 'rapid-banter'
+  | 'deadpan'
+  | 'laugh-talk'
+  | 'curious'
+  | 'punchline';
+
+export type SharedMouthShape = 'closed' | 'smile' | 'talk_o' | 'talk_wide';
+
+/** Shared deterministic lip-sync evaluator used by Canvas renderer & Fountain Square Roundtable. */
+export function sampleWordLipSync(
+  word: string,
+  wordProgress: number,
+  localTime: number,
+  style: LipSyncStyle = 'default',
+): { state: 0 | 1 | 2; mouth: SharedMouthShape } {
+  const trimmed = word.trim();
+  if (!trimmed) return { state: 0, mouth: 'smile' };
+
+  const p = Math.max(0, Math.min(1, wordProgress));
+  // Brief consonant closure at trailing punctuation
+  if (p > 0.88 && /[,.!?—-]$/.test(trimmed)) return { state: 0, mouth: 'closed' };
+  if (/[!—]$/.test(trimmed) && p > 0.24 && p < 0.72) return { state: 2, mouth: 'talk_wide' };
+
+  const hasWideVowel = /[aeiouAEIOU\u0B85-\u0BB9]/.test(trimmed);
+  const isRoundVowel = /[oOuUwW\u0B92-\u0B94\u0B89-\u0B8A]/.test(trimmed);
+  const syllables = Math.max(1, Math.round(Array.from(trimmed).length / 3.2));
+
+  const freq =
+    style === 'rapid-banter' || style === 'curious'
+      ? 24
+      : style === 'deadpan'
+        ? 14
+        : style === 'big-story' || style === 'laugh-talk' || style === 'punchline'
+          ? 19
+          : 0;
+
+  const cycle =
+    freq > 0
+      ? Math.sin(localTime * freq)
+      : Math.sin(p * Math.PI * syllables * 2 - Math.PI / 2);
+
+  if (style === 'deadpan') {
+    if (cycle > 0.35) return isRoundVowel ? { state: 1, mouth: 'talk_o' } : { state: 2, mouth: 'talk_wide' };
+    if (cycle < -0.55) return { state: 0, mouth: 'closed' };
+    return { state: 1, mouth: 'talk_o' };
+  }
+  if (style === 'laugh-talk' || style === 'punchline') {
+    if (cycle > 0.2) return { state: 2, mouth: 'talk_wide' };
+    if (cycle < -0.6) return { state: 0, mouth: 'smile' };
+    return { state: 1, mouth: 'talk_o' };
+  }
+  if (style === 'big-story') {
+    if (cycle > 0.15) return hasWideVowel ? { state: 2, mouth: 'talk_wide' } : { state: 1, mouth: 'talk_o' };
+    if (cycle < -0.55) return { state: 0, mouth: 'closed' };
+    return isRoundVowel ? { state: 1, mouth: 'talk_o' } : { state: 2, mouth: 'talk_wide' };
+  }
+  if (cycle > 0.25) return { state: 2, mouth: 'talk_wide' };
+  if (cycle < -0.45) return { state: 0, mouth: 'closed' };
+  return { state: 1, mouth: 'talk_o' };
+}
+
 export interface TimedSubtitleCue {
   index: number;
   startSec: number;

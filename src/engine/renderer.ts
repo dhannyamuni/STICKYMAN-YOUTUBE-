@@ -8,7 +8,7 @@ import type {
 } from '../shared/types.ts';
 import { resolveSceneCharacters } from '../shared/presets.ts';
 import { getVillageSetting } from '../shared/village.ts';
-import { estimateWordTimings } from '../shared/subtitles.ts';
+import { estimateWordTimings, sampleWordLipSync } from '../shared/subtitles.ts';
 import { getAnimatedSkeleton, type Skeleton } from './poses.ts';
 import { drawProp } from './props.ts';
 import {
@@ -17,6 +17,7 @@ import {
   serializeRigSvg,
   type MouthShape,
   type RigActionMode,
+  type RigExpression,
   type VillageRigDef,
 } from '../characters/index.ts';
 
@@ -90,6 +91,20 @@ function loadSingleImage(url?: string, timeoutMs = 4500): Promise<void> {
 }
 
 const rigImageCache = new Map<string, HTMLImageElement>();
+const MAX_RIG_CACHE_ENTRIES = 720;
+const warnedMissingRigIds = new Set<string>();
+
+function setRigCacheEntry(key: string, img: HTMLImageElement): void {
+  if (rigImageCache.has(key)) {
+    rigImageCache.delete(key);
+  }
+  rigImageCache.set(key, img);
+  while (rigImageCache.size > MAX_RIG_CACHE_ENTRIES) {
+    const oldest = rigImageCache.keys().next().value;
+    if (!oldest) break;
+    rigImageCache.delete(oldest);
+  }
+}
 
 function mapMouthStateToRigMouth(state: 0 | 1 | 2, isSpeaking: boolean): MouthShape {
   if (!isSpeaking) return 'smile';
@@ -98,8 +113,23 @@ function mapMouthStateToRigMouth(state: 0 | 1 | 2, isSpeaking: boolean): MouthSh
   return 'closed';
 }
 
+function mapSceneExpressionToRigExpression(expression?: StickmanExpression): RigExpression {
+  switch (expression) {
+    case 'happy':
+      return 'happy';
+    case 'surprised':
+      return 'raised';
+    case 'focused':
+    case 'concerned':
+      return 'focused';
+    default:
+      return 'neutral';
+  }
+}
+
 function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
   switch (pose) {
+    case 'walking':
     case 'running':
       return 'walk';
     case 'happy':
@@ -109,6 +139,15 @@ function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
       return 'talk';
     case 'pointing':
       return 'wave';
+    case 'thinking':
+      return 'thinking';
+    case 'shocked':
+      return 'shocked';
+    case 'sad':
+      return 'sad';
+    case 'angry':
+      return 'angry';
+    case 'sitting':
     case 'idle':
       return 'idle';
     default:
@@ -123,12 +162,14 @@ function buildRigDataUrl(
   isSpeaking: boolean,
   flipX: boolean,
   pose: RigActionMode = 'action',
+  expression: RigExpression = 'neutral',
 ): string {
   const xml = serializeRigSvg(
     rig,
     {
       timeSec,
       mode: pose,
+      expression,
       mouth,
       isSpeaking,
       flipX,
@@ -140,6 +181,18 @@ function buildRigDataUrl(
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
 }
 
+function makeRigCacheKey(
+  rigId: string,
+  pose: RigActionMode,
+  qTime: number,
+  mouth: MouthShape,
+  isSpeaking: boolean,
+  flipX: boolean,
+  expression: RigExpression,
+): string {
+  return `${rigId}|${pose}|${flipX ? 1 : 0}|${expression}|${mouth}|${isSpeaking ? 1 : 0}|${qTime.toFixed(3)}`;
+}
+
 function getRigFrameImage(
   rig: VillageRigDef,
   timeSec: number,
@@ -147,30 +200,36 @@ function getRigFrameImage(
   isSpeaking: boolean,
   flipX: boolean,
   pose: RigActionMode = 'action',
+  expression: RigExpression = 'neutral',
 ): HTMLImageElement | null {
   if (typeof Image === 'undefined') return null;
   // Deterministic 30fps timestamp matching headless FFmpeg MP4 export
   const qTime = Math.round(timeSec * 30) / 30;
-  const key = `${rig.id}|${pose}|${qTime.toFixed(3)}|${mouth}|${isSpeaking ? 1 : 0}|${flipX ? 1 : 0}`;
+  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression);
   const existing = rigImageCache.get(key);
   if (existing && existing.complete && existing.naturalWidth > 0) {
+    // Refresh LRU order on cache hit
+    setRigCacheEntry(key, existing);
     return existing;
   }
   if (!existing) {
     const img = new Image();
-    img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose);
-    if (rigImageCache.size > 240) {
-      const oldest = rigImageCache.keys().next().value;
-      if (oldest) rigImageCache.delete(oldest);
-    }
-    rigImageCache.set(key, img);
+    img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression);
+    setRigCacheEntry(key, img);
   }
+  // Safe fallback: MUST match rig.id, pose, and flipX; prefer matching expression + mouth to prevent horizontal flicker
+  const strictPrefix = `${rig.id}|${pose}|${flipX ? 1 : 0}|${expression}|${mouth}|`;
+  const exprPrefix = `${rig.id}|${pose}|${flipX ? 1 : 0}|${expression}|`;
+  const flipPrefix = `${rig.id}|${pose}|${flipX ? 1 : 0}|`;
+  let exprMatch: HTMLImageElement | null = null;
+  let flipMatch: HTMLImageElement | null = null;
   for (const [k, img] of rigImageCache.entries()) {
-    if (k.startsWith(`${rig.id}|${pose}|`) && img.complete && img.naturalWidth > 0) {
-      return img;
-    }
+    if (!img.complete || img.naturalWidth <= 0) continue;
+    if (k.startsWith(strictPrefix)) return img;
+    if (!exprMatch && k.startsWith(exprPrefix)) exprMatch = img;
+    if (!flipMatch && k.startsWith(flipPrefix)) flipMatch = img;
   }
-  return null;
+  return exprMatch || flipMatch;
 }
 
 function loadRigFrameImage(
@@ -180,13 +239,17 @@ function loadRigFrameImage(
   isSpeaking: boolean,
   flipX: boolean,
   pose: RigActionMode = 'action',
+  expression: RigExpression = 'neutral',
   timeoutMs = 2500,
 ): Promise<void> {
   if (typeof Image === 'undefined') return Promise.resolve();
   const qTime = Math.round(timeSec * 30) / 30;
-  const key = `${rig.id}|${pose}|${qTime.toFixed(3)}|${mouth}|${isSpeaking ? 1 : 0}|${flipX ? 1 : 0}`;
+  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression);
   const existing = rigImageCache.get(key);
-  if (existing && existing.complete && existing.naturalWidth > 0) return Promise.resolve();
+  if (existing && existing.complete && existing.naturalWidth > 0) {
+    setRigCacheEntry(key, existing);
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     const img = existing || new Image();
     let settled = false;
@@ -199,8 +262,8 @@ function loadRigFrameImage(
     img.addEventListener('load', () => { clearTimeout(timer); done(); }, { once: true });
     img.addEventListener('error', () => { clearTimeout(timer); done(); }, { once: true });
     if (!existing) {
-      img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose);
-      rigImageCache.set(key, img);
+      img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression);
+      setRigCacheEntry(key, img);
     }
     if (img.complete) {
       clearTimeout(timer);
@@ -220,6 +283,7 @@ export async function preloadVillageSceneAssets(scene: Scene, localTime = 0): Pr
   const urls: Array<string | undefined> = [resolveSceneBackgroundUrl(scene)];
   const rigTasks: Array<Promise<void>> = [];
   if (Array.isArray(scene.castIds)) {
+    const rigExpr = mapSceneExpressionToRigExpression(scene.expression);
     scene.castIds.forEach((id, i) => {
       const rig = getVillageRig(id);
       if (rig) {
@@ -230,15 +294,61 @@ export async function preloadVillageSceneAssets(scene: Scene, localTime = 0): Pr
           ? ['closed', 'smile', 'talk_o', 'talk_wide']
           : ['smile'];
         for (const m of mouthsToWarm) {
-          rigTasks.push(loadRigFrameImage(rig, localTime, m, isSpeaker && m !== 'smile', flipX, rigPose));
+          rigTasks.push(
+            loadRigFrameImage(rig, localTime, m, isSpeaker && m !== 'smile', flipX, rigPose, isSpeaker ? rigExpr : 'neutral'),
+          );
         }
       } else {
         const ch = activeVillageLibrary.find((c) => c.id === id);
-        if (ch?.referenceImageUrl) urls.push(ch.referenceImageUrl);
+        if (ch?.referenceImageUrl) {
+          urls.push(ch.referenceImageUrl);
+        } else if (!warnedMissingRigIds.has(id)) {
+          warnedMissingRigIds.add(id);
+          console.warn(`[renderer] Missing Village Rig and reference image for character id "${id}".`);
+        }
       }
     });
   }
   await Promise.all([...urls.map((u) => loadSingleImage(u)), ...rigTasks]);
+}
+
+/** Ensure exact background & Village Rig SVG frames at `timeSec` are decoded before capturing an export frame. */
+export async function ensureSceneAssetsReady(project: Project, timeSec: number): Promise<void> {
+  if (project.renderMode !== 'ai-video') return;
+  const found = findSceneAtTime(project.scenes, timeSec);
+  if (!found) return;
+  const { scene, localTime } = found;
+  const bgUrl = resolveSceneBackgroundUrl(scene);
+  const tasks: Array<Promise<void>> = [loadSingleImage(bgUrl)];
+  const sceneCastIds = Array.isArray(scene.castIds) ? scene.castIds : [];
+  if (sceneCastIds.length > 0) {
+    const mouthInfo = getMouthState(scene, localTime);
+    const rigExpr = mapSceneExpressionToRigExpression(scene.expression);
+    sceneCastIds.forEach((id, i) => {
+      const rig = getVillageRig(id);
+      if (rig) {
+        const isSpeaker = scene.speakerId === id || (!scene.speakerId && i === 0);
+        const flipX = sceneCastIds.length >= 2 && i >= Math.ceil(sceneCastIds.length / 2);
+        const rigPose: RigActionMode = isSpeaker ? mapScenePoseToRigPose(scene.pose) : 'idle';
+        const rigMouth = mapMouthStateToRigMouth(mouthInfo.state, isSpeaker && mouthInfo.isSpeaking);
+        tasks.push(
+          loadRigFrameImage(
+            rig,
+            localTime,
+            rigMouth,
+            isSpeaker && mouthInfo.isSpeaking,
+            flipX,
+            rigPose,
+            isSpeaker ? rigExpr : 'neutral',
+          ),
+        );
+      } else {
+        const ch = activeVillageLibrary.find((c) => c.id === id);
+        if (ch?.referenceImageUrl) tasks.push(loadSingleImage(ch.referenceImageUrl));
+      }
+    });
+  }
+  await Promise.all(tasks);
 }
 
 interface StylePalette {
@@ -362,7 +472,7 @@ export function findSceneAtTime(scenes: Scene[], timeSec: number): SceneAtTime |
   return null;
 }
 
-/** Determine 3-state mouth sync: 0 = closed, 1 = half, 2 = open */
+/** Determine 3-state mouth sync using the shared lip-sync helper: 0 = closed, 1 = half, 2 = open */
 function getMouthState(
   scene: Scene,
   localTime: number,
@@ -376,11 +486,8 @@ function getMouthState(
   if (!active) return { state: 0, isSpeaking: false };
 
   const progress = (localTime - active.startSec) / Math.max(0.08, active.endSec - active.startSec);
-  const syllables = Math.max(1, Math.round(active.word.length / 3.2));
-  const wave = Math.sin(progress * Math.PI * syllables * 2 - Math.PI / 2);
-  if (wave > 0.35) return { state: 2, isSpeaking: true };
-  if (wave > -0.25) return { state: 1, isSpeaking: true };
-  return { state: 0, isSpeaking: true };
+  const { state } = sampleWordLipSync(active.word, progress, localTime, 'default');
+  return { state, isSpeaking: true };
 }
 
 function drawFace(
@@ -1057,24 +1164,59 @@ function drawSceneCanvas(
 
   if (project.renderMode === 'ai-video') {
     ctx.save();
-    // Subtle 2.5D Ken Burns camera move based on village camera shot type
-    const vCam = scene.villageCamera || 'medium_tracking';
-    const kbScale =
-      vCam === 'closeup_prop'
-        ? 1.08 + norm * 0.08
-        : vCam === 'sunset_pan'
-          ? 1.06 + norm * 0.04
-          : 1.02 + norm * 0.06;
-    const kbPanX =
-      vCam === 'sunset_pan'
-        ? (0.5 - norm) * width * 0.055
-        : vCam === 'medium_tracking'
-          ? (norm - 0.5) * width * 0.035
-          : (norm - 0.5) * width * 0.015;
-    ctx.translate(width / 2 + kbPanX, height / 2);
+    // 2.5D Ken Burns move driven by villageCamera, falling back to scene.camera (and layering shake)
+    let kbScale = 1.02 + norm * 0.06;
+    let kbPanX = 0;
+    let kbPanY = 0;
+    if (scene.villageCamera) {
+      kbScale =
+        scene.villageCamera === 'closeup_prop'
+          ? 1.08 + norm * 0.08
+          : scene.villageCamera === 'sunset_pan'
+            ? 1.06 + norm * 0.04
+            : scene.villageCamera === 'wide_establishing'
+              ? 1.0 + norm * 0.04
+              : 1.02 + norm * 0.06;
+      kbPanX =
+        scene.villageCamera === 'sunset_pan'
+          ? (0.5 - norm) * width * 0.055
+          : scene.villageCamera === 'medium_tracking'
+            ? (norm - 0.5) * width * 0.035
+            : (norm - 0.5) * width * 0.015;
+    } else {
+      switch (scene.camera) {
+        case 'zoom-in':
+          kbScale = 1.0 + norm * 0.1;
+          break;
+        case 'zoom-out':
+          kbScale = 1.1 - norm * 0.1;
+          break;
+        case 'pan-left':
+          kbScale = 1.08;
+          kbPanX = (0.5 - norm) * width * 0.055;
+          break;
+        case 'pan-right':
+          kbScale = 1.08;
+          kbPanX = (norm - 0.5) * width * 0.055;
+          break;
+        case 'static':
+          kbScale = 1.0;
+          kbPanX = 0;
+          break;
+      }
+    }
+    if (scene.camera === 'shake') {
+      kbScale = Math.max(kbScale, 1.04);
+      kbPanX += Math.sin(globalTime * 42) * minDim * 0.0045;
+      kbPanY += Math.cos(globalTime * 37) * minDim * 0.0035;
+    }
+    ctx.translate(width / 2 + kbPanX, height / 2 + kbPanY);
     ctx.scale(kbScale, kbScale);
     ctx.translate(-width / 2, -height / 2);
-    renderAnimeStoryboardCard(ctx, project, scene, width, height, localTime, { omitHeadline: true });
+    renderAnimeStoryboardCard(ctx, project, scene, width, height, localTime, {
+      omitHeadline: true,
+      prevScene,
+    });
     ctx.restore();
 
     // Render crisp un-zoomed headline with dark pill / scrim / ink outline backdrop
@@ -1636,11 +1778,12 @@ export function renderAnimeStoryboardCard(
   width: number,
   height: number,
   localTime = 0,
-  opts?: { omitHeadline?: boolean },
+  opts?: { omitHeadline?: boolean; prevScene?: Scene },
 ): void {
   const isVertical = height > width;
   const minDim = Math.min(width, height);
   const seedHash = scene.id.split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+  const prevPose = opts?.prevScene?.pose || scene.pose;
 
   // If the painted Mediterranean coastal village background (or custom uploaded background) is loaded, render 2.5D storyboard mode!
   const settingMeta = getVillageSetting(scene.setting);
@@ -1703,8 +1846,19 @@ export function renderAnimeStoryboardCard(
 
         if (rig) {
           const rigPose: RigActionMode = isSpeaker ? mapScenePoseToRigPose(scene.pose) : 'idle';
+          const rigExpr: RigExpression = isSpeaker
+            ? mapSceneExpressionToRigExpression(scene.expression)
+            : 'neutral';
           const rigMouth = mapMouthStateToRigMouth(mouthInfo.state, isSpeaker && mouthInfo.isSpeaking);
-          const rigImg = getRigFrameImage(rig, localTime, rigMouth, isSpeaker && mouthInfo.isSpeaking, flipX, rigPose);
+          const rigImg = getRigFrameImage(
+            rig,
+            localTime,
+            rigMouth,
+            isSpeaker && mouthInfo.isSpeaking,
+            flipX,
+            rigPose,
+            rigExpr,
+          );
           if (!rigImg) continue;
           const geom = getRigGeometry(rig);
           const drawH = baseRigH * (isSpeaker ? 1.03 : 0.96);
@@ -1735,7 +1889,13 @@ export function renderAnimeStoryboardCard(
 
         // Custom uploaded PNG fallback for user-created characters without a built-in rig
         const chImg = getCachedImage(ch?.referenceImageUrl);
-        if (!chImg || !ch) continue;
+        if (!chImg || !ch) {
+          if (!warnedMissingRigIds.has(id)) {
+            warnedMissingRigIds.add(id);
+            console.warn(`[renderer] Missing Village Rig and reference image for character id "${id}".`);
+          }
+          continue;
+        }
         const bob = isSpeaker ? Math.sin(localTime * 7.5 + i) * (height * 0.008) : Math.sin(localTime * 2.2 + i) * (height * 0.003);
         const targetH = Math.round(height * (isVertical ? 0.34 : 0.42)) * (ch.heightScale || 1) * (isSpeaker ? 1.04 : 0.94);
         const ratio = chImg.naturalWidth / Math.max(1, chImg.naturalHeight);
@@ -1880,10 +2040,22 @@ export function renderAnimeStoryboardCard(
   ctx.closePath();
   ctx.fill();
 
-  // Draw stickman hero(es) with round beige head, flat cap, red scarf & messenger bag
+  // Draw stickman hero(es) with round beige head, flat cap, red scarf & messenger bag (live animated!)
   const cast = resolveSceneCharacters(scene);
-  const drawAnimeStickman = (cx: number, hipY: number, scale: number, poseName: Scene['pose'], facingLeft: boolean) => {
-    const skel = getAnimatedSkeleton(poseName, poseName, 0.8, true);
+  const fallbackMouth = getMouthState(scene, localTime);
+  const drawAnimeStickman = (
+    cx: number,
+    hipY: number,
+    scale: number,
+    poseName: Scene['pose'],
+    charPrevPose: Scene['pose'],
+    expression: StickmanExpression,
+    isSpeakingNow: boolean,
+    charMouthState: 0 | 1 | 2,
+    facingLeft: boolean,
+    blinkOffset = 0,
+  ) => {
+    const skel = getAnimatedSkeleton(charPrevPose, poseName, localTime, isSpeakingNow);
     const px = (v: { x: number; y: number }) => ({ x: v.x * scale, y: v.y * scale });
     const head = px(skel.head);
     const sh = px(skel.shoulder);
@@ -1936,16 +2108,17 @@ export function renderAnimeStoryboardCard(
     ctx.lineWidth = Math.max(1.5, scale * 0.01);
     ctx.stroke();
 
-    // Flowing red scarf
+    // Flowing red scarf (subtle wind wave driven by localTime)
+    const scarfWave = Math.sin(localTime * 4.5 + blinkOffset) * scale * 0.025;
     ctx.fillStyle = '#C0392B';
     ctx.beginPath();
     ctx.ellipse(sh.x, sh.y - scale * 0.01, scale * 0.11, scale * 0.042, -0.1, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
     ctx.moveTo(sh.x - scale * 0.07, sh.y);
-    ctx.quadraticCurveTo(sh.x - scale * 0.28, sh.y + scale * 0.05, sh.x - scale * 0.36, sh.y + scale * 0.15);
-    ctx.lineTo(sh.x - scale * 0.28, sh.y + scale * 0.19);
-    ctx.quadraticCurveTo(sh.x - scale * 0.18, sh.y + scale * 0.10, sh.x - scale * 0.02, sh.y + scale * 0.03);
+    ctx.quadraticCurveTo(sh.x - scale * 0.28, sh.y + scale * 0.05 + scarfWave * 0.5, sh.x - scale * 0.36, sh.y + scale * 0.15 + scarfWave);
+    ctx.lineTo(sh.x - scale * 0.28, sh.y + scale * 0.19 + scarfWave);
+    ctx.quadraticCurveTo(sh.x - scale * 0.18, sh.y + scale * 0.10 + scarfWave * 0.4, sh.x - scale * 0.02, sh.y + scale * 0.03);
     ctx.closePath();
     ctx.fill();
 
@@ -1958,12 +2131,19 @@ export function renderAnimeStoryboardCard(
     ctx.fill();
     ctx.stroke();
 
-    // Minimal expressive anime eyes
-    ctx.fillStyle = '#14151A';
-    ctx.beginPath();
-    ctx.arc(head.x - headR * 0.25, head.y - headR * 0.05, headR * 0.09, 0, Math.PI * 2);
-    ctx.arc(head.x + headR * 0.28, head.y - headR * 0.05, headR * 0.09, 0, Math.PI * 2);
-    ctx.fill();
+    // Live animated eyes, blink, eyebrows & lip-sync mouth
+    drawFace(
+      ctx,
+      head.x,
+      head.y,
+      headR,
+      skel.headTilt,
+      expression,
+      isSpeakingNow ? charMouthState : 0,
+      localTime + blinkOffset,
+      '#14151A',
+      Math.max(2.2, scale * 0.024),
+    );
 
     // Flat cap
     ctx.fillStyle = '#3B4252';
@@ -1984,12 +2164,36 @@ export function renderAnimeStoryboardCard(
   if (cast.length >= 2) {
     const scale = isVertical ? width * 0.28 : height * 0.34;
     const hipY = horizonY + height * 0.06 - scale * 0.5;
-    for (const ch of cast) {
-      drawAnimeStickman(width * ch.positionX, hipY, scale, ch.pose, ch.facing === 'left');
-    }
+    const prevCast = opts?.prevScene ? resolveSceneCharacters(opts.prevScene) : [];
+    cast.forEach((ch, idx) => {
+      const prevMatch = prevCast.find((p) => p.id === ch.id);
+      drawAnimeStickman(
+        width * ch.positionX,
+        hipY,
+        scale,
+        ch.pose,
+        prevMatch?.pose || ch.pose,
+        ch.expression,
+        ch.isSpeaking && fallbackMouth.isSpeaking,
+        ch.isSpeaking ? fallbackMouth.state : 0,
+        ch.facing === 'left',
+        idx * 1.13,
+      );
+    });
   } else {
     const scale = isVertical ? width * 0.40 : height * 0.42;
-    drawAnimeStickman(width * 0.5, horizonY + height * 0.06 - scale * 0.5, scale, scene.pose, false);
+    drawAnimeStickman(
+      width * 0.5,
+      horizonY + height * 0.06 - scale * 0.5,
+      scale,
+      scene.pose,
+      prevPose,
+      scene.expression,
+      fallbackMouth.isSpeaking,
+      fallbackMouth.state,
+      false,
+      0,
+    );
   }
 
   // Cinematic letterbox / storyboard frame ticks & shot badge
