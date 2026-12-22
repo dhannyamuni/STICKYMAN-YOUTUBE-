@@ -120,46 +120,101 @@ export function cleanupStaleTempRenders(maxAgeHours = 24): {
   return { removedDirs, removedTtsFiles };
 }
 
-async function probeRenderedVideo(
+interface FfprobeStream {
+  codec_type?: string;
+  codec_name?: string;
+  pix_fmt?: string;
+  width?: number;
+  height?: number;
+  nb_frames?: string | number;
+  r_frame_rate?: string;
+  sample_rate?: string | number;
+  channels?: number;
+}
+
+interface FfprobeResult {
+  format?: { duration?: string; size?: string };
+  streams?: FfprobeStream[];
+}
+
+async function validateYoutubeMp4(
   filePath: string,
-  fallback: { durationSec: number; width: number; height: number; fps: number },
-): Promise<{ durationSec: number; width: number; height: number; fps: number }> {
-  try {
-    const { stdout } = await execFileAsync(
-      'ffprobe',
-      [
-        '-v',
-        'error',
-        '-print_format',
-        'json',
-        '-show_format',
-        '-show_streams',
-        filePath,
-      ],
-      { timeout: 10000, windowsHide: true },
-    );
-    const parsed = JSON.parse(stdout) as {
-      format?: { duration?: string };
-      streams?: Array<{ codec_type?: string; width?: number; height?: number; r_frame_rate?: string }>;
-    };
-    const videoStream = (parsed.streams || []).find((s) => s.codec_type === 'video');
-    const rawDur = Number(parsed.format?.duration);
-    let parsedFps = fallback.fps;
-    if (videoStream?.r_frame_rate && videoStream.r_frame_rate.includes('/')) {
-      const [num, den] = videoStream.r_frame_rate.split('/').map(Number);
-      if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
-        parsedFps = Number((num / den).toFixed(2));
-      }
+  expected: { durationSec: number; width: number; height: number; fps: number },
+): Promise<{ durationSec: number; width: number; height: number; fps: number; nbFrames: number }> {
+  const { stdout } = await execFileAsync(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-print_format',
+      'json',
+      '-show_format',
+      '-show_streams',
+      filePath,
+    ],
+    { timeout: 15000, windowsHide: true },
+  );
+
+  const parsed = JSON.parse(stdout) as FfprobeResult;
+  const streams = parsed.streams || [];
+  const video = streams.find((s) => s.codec_type === 'video');
+  const audio = streams.find((s) => s.codec_type === 'audio');
+  const errors: string[] = [];
+
+  if (!video) {
+    errors.push('Missing video stream.');
+  } else {
+    if (video.codec_name !== 'h264') {
+      errors.push(`Video codec must be h264, got "${video.codec_name || 'unknown'}".`);
     }
-    return {
-      durationSec: Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : fallback.durationSec,
-      width: videoStream?.width || fallback.width,
-      height: videoStream?.height || fallback.height,
-      fps: parsedFps || fallback.fps,
-    };
-  } catch {
-    return fallback;
+    if (video.pix_fmt !== 'yuv420p') {
+      errors.push(`Video pix_fmt must be yuv420p, got "${video.pix_fmt || 'unknown'}".`);
+    }
+    const w = Number(video.width || 0);
+    const h = Number(video.height || 0);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      errors.push(`Invalid video dimensions: ${w}x${h}.`);
+    } else if (w % 2 !== 0 || h % 2 !== 0) {
+      errors.push(`Video dimensions must be even for YouTube H.264, got ${w}x${h}.`);
+    }
+    const nbFrames = Number(video.nb_frames || 0);
+    if (!Number.isFinite(nbFrames) || nbFrames <= 0) {
+      errors.push(`Video nb_frames must be > 0, got "${video.nb_frames ?? 'missing'}".`);
+    }
   }
+
+  if (!audio) {
+    errors.push('Missing audio stream.');
+  } else {
+    if (audio.codec_name !== 'aac') {
+      errors.push(`Audio codec must be aac, got "${audio.codec_name || 'unknown'}".`);
+    }
+  }
+
+  const durationSec = Number(parsed.format?.duration);
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    errors.push(`Format duration must be finite and > 0, got "${parsed.format?.duration ?? 'missing'}".`);
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`YouTube MP4 validation gate failed: ${errors.join(' ')}`);
+  }
+
+  let parsedFps = expected.fps;
+  if (video?.r_frame_rate && video.r_frame_rate.includes('/')) {
+    const [num, den] = video.r_frame_rate.split('/').map(Number);
+    if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+      parsedFps = Number((num / den).toFixed(2));
+    }
+  }
+
+  return {
+    durationSec: Number(durationSec.toFixed(2)),
+    width: Number(video?.width || expected.width),
+    height: Number(video?.height || expected.height),
+    fps: parsedFps || expected.fps,
+    nbFrames: Number(video?.nb_frames || 0),
+  };
 }
 
 export function startRenderSession(params: {
@@ -327,13 +382,13 @@ function runFfmpeg(args: string[], timeoutMs = FFMPEG_TIMEOUT_MS): Promise<void>
 function getBuiltinSfxLavfi(cue: string): string | null {
   switch (cue) {
     case 'pop':
-      return 'sine=frequency=620:duration=0.09,afade=t=out:st=0.02:d=0.07,volume=0.28';
+      return 'sine=frequency=620:duration=0.09:sample_rate=48000,afade=t=out:st=0.02:d=0.07,volume=0.28';
     case 'chime':
-      return 'sine=frequency=880:duration=0.35,afade=t=out:st=0.06:d=0.29,volume=0.18';
+      return 'sine=frequency=880:duration=0.35:sample_rate=48000,afade=t=out:st=0.06:d=0.29,volume=0.18';
     case 'whoosh':
-      return 'anoisesrc=d=0.24:c=pink:r=44100:a=0.18,bandpass=f=700:width_type=h:w=900,afade=t=in:st=0:d=0.05,afade=t=out:st=0.08:d=0.16';
+      return 'anoisesrc=d=0.24:c=pink:r=48000:a=0.18,bandpass=f=700:width_type=h:w=900,afade=t=in:st=0:d=0.05,afade=t=out:st=0.08:d=0.16';
     case 'typing':
-      return 'anoisesrc=d=0.06:c=white:r=44100:a=0.16,highpass=f=1800,afade=t=out:st=0.01:d=0.05';
+      return 'anoisesrc=d=0.06:c=white:r=48000:a=0.16,highpass=f=1800,afade=t=out:st=0.01:d=0.05';
     default:
       return null;
   }
@@ -368,7 +423,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     const metaFilename = `${baseName}.json`;
 
     mp4Path = path.join(OUTPUTS_DIR, mp4Filename);
-    partMp4Path = path.join(OUTPUTS_DIR, `${baseName}.part.mp4`);
+    partMp4Path = path.join(OUTPUTS_DIR, `${baseName}.tmp.mp4`);
     srtPath = path.join(OUTPUTS_DIR, srtFilename);
     vttPath = path.join(OUTPUTS_DIR, vttFilename);
     metaPath = path.join(OUTPUTS_DIR, metaFilename);
@@ -427,7 +482,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
           args.push('-i', voicePath);
           const lbl = `v${nextInputIdx}`;
           filterParts.push(
-            `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+            `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
           );
           voiceMixLabels.push(`[${lbl}]`);
           nextInputIdx++;
@@ -446,7 +501,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             args.push('-i', sfxFile);
             const lbl = `s${nextInputIdx}`;
             filterParts.push(
-              `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.55,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+              `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.55,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
             );
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
@@ -461,7 +516,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             args.push('-f', 'lavfi', '-i', lavfi);
             const lbl = `s${nextInputIdx}`;
             filterParts.push(
-              `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+              `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
             );
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
@@ -490,12 +545,15 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       }
     }
 
-    // Ensure at least a silent audio bed exists so MP4 always carries clean AAC track
+    // Ensure at least a silent 48kHz stereo audio bed exists so MP4 always carries clean AAC track
     const hasAnyAudio = voiceMixLabels.length > 0 || sfxMixLabels.length > 0 || bgmInputIdx !== null;
     const durStr = session.targetDurationSec.toFixed(2);
+    // Guarantee even output dimensions (required for H.264 yuv420p on YouTube)
+    const evenScaleFilter = 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
 
     if (!hasAnyAudio) {
-      args.push('-f', 'lavfi', '-t', durStr, '-i', 'anullsrc=r=44100:cl=stereo');
+      args.push('-f', 'lavfi', '-t', durStr, '-i', 'anullsrc=r=48000:cl=stereo');
+      args.push('-vf', evenScaleFilter);
       args.push('-map', '0:v:0', '-map', `${nextInputIdx}:a:0`);
     } else {
       let voiceBusLabel: string | null = null;
@@ -513,7 +571,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       if (bgmInputIdx !== null) {
         const vol = session.bgmVolume.toFixed(2);
         filterParts.push(
-          `[${bgmInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,atrim=0:${durStr},asetpts=PTS-STARTPTS,volume=${vol}[bgmraw]`,
+          `[${bgmInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${durStr},asetpts=PTS-STARTPTS,volume=${vol}[bgmraw]`,
         );
         if (voiceBusLabel && session.autoDucking) {
           filterParts.push(`${voiceBusLabel}asplit=2[vmain][vsc]`);
@@ -532,14 +590,17 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       finalLayers.push(...sfxMixLabels);
 
       if (finalLayers.length === 1) {
-        filterParts.push(`${finalLayers[0]}apad=whole_dur=${durStr}[aout]`);
+        filterParts.push(
+          `${finalLayers[0]}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
+        );
       } else {
         filterParts.push(
-          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,apad=whole_dur=${durStr},atrim=0:${durStr}[aout]`,
+          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
         );
       }
 
       args.push('-filter_complex', filterParts.join(';'));
+      args.push('-vf', evenScaleFilter);
       args.push('-map', '0:v:0', '-map', '[aout]');
     }
 
@@ -549,34 +610,56 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       durStr,
       '-c:v',
       'libx264',
+      '-profile:v',
+      'high',
+      '-level',
+      '4.1',
       '-preset',
       session.exportQuality === 'high' ? 'medium' : 'fast',
       '-crf',
       crf,
       '-pix_fmt',
       'yuv420p',
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709',
+      '-vsync',
+      'cfr',
+      '-r',
+      String(session.fps),
       '-c:a',
       'aac',
       '-b:a',
-      '160k',
+      '192k',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
       '-movflags',
       '+faststart',
       partMp4Path,
     );
 
     await runFfmpeg(args);
-    fs.renameSync(partMp4Path, mp4Path);
 
-    const sizeBytes = fs.statSync(mp4Path).size;
-    if (sizeBytes === 0) {
+    const tmpSizeBytes = fs.statSync(partMp4Path).size;
+    if (tmpSizeBytes === 0) {
       throw new Error('FFmpeg produced an empty MP4 output file.');
     }
-    const probed = await probeRenderedVideo(mp4Path, {
+
+    // Strict post-render ffprobe gate BEFORE promoting .tmp.mp4 -> .mp4
+    const probed = await validateYoutubeMp4(partMp4Path, {
       durationSec: Number(session.targetDurationSec.toFixed(2)),
       width: session.width,
       height: session.height,
       fps: session.fps,
     });
+
+    fs.renameSync(partMp4Path, mp4Path);
+    const sizeBytes = fs.statSync(mp4Path).size;
     const resolution = `${probed.width}x${probed.height}`;
     const relMp4Path = `outputs/${mp4Filename}`;
     const relSrtPath = `outputs/${srtFilename}`;
@@ -647,11 +730,13 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
         // ignore
       }
     }
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.error(`[render:${session.id}] Export failed & cleaned up: ${errMsg}`);
     session.status = {
       ...session.status,
       phase: 'error',
-      error: err instanceof Error ? err.message : String(err),
-      message: 'Encoding failed.',
+      error: errMsg,
+      message: `Export failed: ${errMsg}`,
     };
     try {
       fs.rmSync(session.framesDir, { recursive: true, force: true });
@@ -667,7 +752,7 @@ export function listOutputs(): OutputRecord[] {
   const entries = fs.readdirSync(OUTPUTS_DIR);
   const mp4s = entries.filter((f) => {
     const low = f.toLowerCase();
-    return low.endsWith('.mp4') && !low.endsWith('.part.mp4');
+    return low.endsWith('.mp4') && !low.endsWith('.part.mp4') && !low.endsWith('.tmp.mp4');
   });
 
   const records: OutputRecord[] = mp4s.map((mp4) => {
