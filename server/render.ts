@@ -1,7 +1,8 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { promisify } from 'util';
 import type {
   AspectRatio,
   ExportQuality,
@@ -45,10 +46,120 @@ interface InternalRenderSession {
   createdAt: string;
 }
 
+const execFileAsync = promisify(execFile);
+
 const sessions = new Map<string, InternalRenderSession>();
+const TERMINAL_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const FFMPEG_TIMEOUT_MS = 8 * 60 * 1000;
 
 function toPublicStatus(s: InternalRenderSession): RenderJobStatus {
   return { ...s.status };
+}
+
+function pruneFinishedSessions(): void {
+  const cutoff = Date.now() - TERMINAL_SESSION_TTL_MS;
+  for (const [id, session] of sessions.entries()) {
+    const isTerminal =
+      session.status.phase === 'done' ||
+      session.status.phase === 'error' ||
+      session.status.phase === 'cancelled';
+    if (isTerminal && new Date(session.createdAt).getTime() < cutoff) {
+      sessions.delete(id);
+    }
+  }
+}
+
+export function cleanupStaleTempRenders(maxAgeHours = 24): {
+  removedDirs: number;
+  removedTtsFiles: number;
+} {
+  let removedDirs = 0;
+  let removedTtsFiles = 0;
+  const maxAgeMs = Math.max(1, maxAgeHours) * 60 * 60 * 1000;
+  const cutoff = Date.now() - maxAgeMs;
+
+  if (fs.existsSync(TEMP_RENDER_DIR)) {
+    for (const entry of fs.readdirSync(TEMP_RENDER_DIR)) {
+      if (entry === 'tts' || entry.startsWith('.')) continue;
+      if (sessions.has(entry)) continue;
+      const fullPath = path.join(TEMP_RENDER_DIR, entry);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory() && entry.startsWith('render-') && stat.mtimeMs < cutoff) {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+          removedDirs++;
+        }
+      } catch {
+        // ignore individual cleanup errors
+      }
+    }
+  }
+
+  if (fs.existsSync(TEMP_TTS_DIR)) {
+    for (const entry of fs.readdirSync(TEMP_TTS_DIR)) {
+      if (entry.startsWith('.')) continue;
+      const fullPath = path.join(TEMP_TTS_DIR, entry);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile() && stat.mtimeMs < cutoff && !/^custom_/i.test(entry)) {
+          fs.unlinkSync(fullPath);
+          removedTtsFiles++;
+        }
+      } catch {
+        // ignore individual cleanup errors
+      }
+    }
+  }
+
+  pruneFinishedSessions();
+  if (removedDirs > 0 || removedTtsFiles > 0) {
+    console.log(
+      `[render-cleanup] Removed ${removedDirs} stale temp render folder(s) and ${removedTtsFiles} old TTS file(s) (>${maxAgeHours}h).`,
+    );
+  }
+  return { removedDirs, removedTtsFiles };
+}
+
+async function probeRenderedVideo(
+  filePath: string,
+  fallback: { durationSec: number; width: number; height: number; fps: number },
+): Promise<{ durationSec: number; width: number; height: number; fps: number }> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-print_format',
+        'json',
+        '-show_format',
+        '-show_streams',
+        filePath,
+      ],
+      { timeout: 10000, windowsHide: true },
+    );
+    const parsed = JSON.parse(stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; width?: number; height?: number; r_frame_rate?: string }>;
+    };
+    const videoStream = (parsed.streams || []).find((s) => s.codec_type === 'video');
+    const rawDur = Number(parsed.format?.duration);
+    let parsedFps = fallback.fps;
+    if (videoStream?.r_frame_rate && videoStream.r_frame_rate.includes('/')) {
+      const [num, den] = videoStream.r_frame_rate.split('/').map(Number);
+      if (Number.isFinite(num) && Number.isFinite(den) && den > 0) {
+        parsedFps = Number((num / den).toFixed(2));
+      }
+    }
+    return {
+      durationSec: Number.isFinite(rawDur) && rawDur > 0 ? Number(rawDur.toFixed(2)) : fallback.durationSec,
+      width: videoStream?.width || fallback.width,
+      height: videoStream?.height || fallback.height,
+      fps: parsedFps || fallback.fps,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export function startRenderSession(params: {
@@ -65,6 +176,7 @@ export function startRenderSession(params: {
   autoDucking: boolean;
   scenes: Scene[];
 }): RenderJobStatus {
+  cleanupStaleTempRenders(24);
   const id = `render-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const fps = Math.max(12, Math.min(60, Math.round(params.fps || 30)));
   const totalFrames = Math.max(1, Math.min(18000, Math.round(params.totalFrames)));
@@ -181,20 +293,33 @@ export function getRenderStatus(jobId: string): RenderJobStatus | null {
   return session ? toPublicStatus(session) : null;
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
+function runFfmpeg(args: string[], timeoutMs = FFMPEG_TIMEOUT_MS): Promise<void> {
   return new Promise((resolve, reject) => {
     const proc = spawn('ffmpeg', args, { windowsHide: true });
     let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, timeoutMs);
+
     proc.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
       if (stderr.length > 8000) stderr = stderr.slice(-8000);
     });
     proc.on('error', (err) => {
-      reject(new Error(`Unable to start ffmpeg: ${err.message}. Run \`npm run doctor\` to verify FFmpeg installation.`));
+      clearTimeout(timer);
+      reject(new Error(`Unable to start ffmpeg: ${err.message}. Run \`bun run doctor\` to verify FFmpeg installation.`));
     });
     proc.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-400)}`));
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`FFmpeg encoding timed out after ${Math.round(timeoutMs / 1000)}s.`));
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`FFmpeg exited with code ${code}: ${stderr.slice(-400)}`));
+      }
     });
   });
 }
@@ -225,6 +350,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     message: 'Mixing audio & encoding H.264 1080p MP4 via FFmpeg...',
   };
 
+  const warnings: string[] = [];
   let mp4Path = '';
   let partMp4Path = '';
   let srtPath = '';
@@ -306,9 +432,9 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
           voiceMixLabels.push(`[${lbl}]`);
           nextInputIdx++;
         } else {
-          console.warn(
-            `[render:${session.id}] Missing voiceover file "${scene.audioFilename}" for scene ${si + 1} (${scene.id}).`,
-          );
+          const msg = `Missing voiceover file "${scene.audioFilename}" for scene ${si + 1} (${scene.id}).`;
+          warnings.push(msg);
+          console.warn(`[render:${session.id}] ${msg}`);
         }
       }
 
@@ -325,9 +451,9 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
           } else {
-            console.warn(
-              `[render:${session.id}] Missing custom SFX file "${sfxName}" for scene ${si + 1} (${scene.id}).`,
-            );
+            const msg = `Missing custom SFX file "${sfxName}" for scene ${si + 1} (${scene.id}).`;
+            warnings.push(msg);
+            console.warn(`[render:${session.id}] ${msg}`);
           }
         } else {
           const lavfi = getBuiltinSfxLavfi(scene.sfxCue);
@@ -340,9 +466,9 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
             sfxMixLabels.push(`[${lbl}]`);
             nextInputIdx++;
           } else {
-            console.warn(
-              `[render:${session.id}] Unknown built-in sfxCue "${scene.sfxCue}" for scene ${si + 1} (${scene.id}).`,
-            );
+            const msg = `Unknown built-in sfxCue "${scene.sfxCue}" for scene ${si + 1} (${scene.id}).`;
+            warnings.push(msg);
+            console.warn(`[render:${session.id}] ${msg}`);
           }
         }
       }
@@ -358,7 +484,9 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
         args.push('-stream_loop', '-1', '-i', bgmPath);
         bgmInputIdx = nextInputIdx++;
       } else {
-        console.warn(`[render:${session.id}] Missing BGM track "${session.bgmTrack}" in /assets/bgm/.`);
+        const msg = `Missing BGM track "${session.bgmTrack}" in /assets/bgm/.`;
+        warnings.push(msg);
+        console.warn(`[render:${session.id}] ${msg}`);
       }
     }
 
@@ -439,18 +567,44 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     await runFfmpeg(args);
     fs.renameSync(partMp4Path, mp4Path);
 
-    const record: Omit<OutputRecord, 'sizeBytes'> = {
+    const sizeBytes = fs.statSync(mp4Path).size;
+    if (sizeBytes === 0) {
+      throw new Error('FFmpeg produced an empty MP4 output file.');
+    }
+    const probed = await probeRenderedVideo(mp4Path, {
+      durationSec: Number(session.targetDurationSec.toFixed(2)),
+      width: session.width,
+      height: session.height,
+      fps: session.fps,
+    });
+    const resolution = `${probed.width}x${probed.height}`;
+    const relMp4Path = `outputs/${mp4Filename}`;
+    const relSrtPath = `outputs/${srtFilename}`;
+    const relVttPath = `outputs/${vttFilename}`;
+    const relMetaPath = `outputs/${metaFilename}`;
+
+    const record: OutputRecord = {
       filename: mp4Filename,
       title: session.title,
       mode: session.mode,
       style: session.style,
       aspectRatio: session.aspectRatio,
-      durationSec: Number(session.targetDurationSec.toFixed(1)),
-      fps: session.fps,
+      durationSec: probed.durationSec,
+      fps: probed.fps,
+      width: probed.width,
+      height: probed.height,
+      resolution,
+      sizeBytes,
       createdAt: new Date().toISOString(),
       videoUrl: `/api/outputs/${encodeURIComponent(mp4Filename)}`,
       srtUrl: `/api/outputs/${encodeURIComponent(srtFilename)}`,
       vttUrl: `/api/outputs/${encodeURIComponent(vttFilename)}`,
+      metaUrl: `/api/outputs/${encodeURIComponent(metaFilename)}`,
+      outputPath: relMp4Path,
+      srtPath: relSrtPath,
+      vttPath: relVttPath,
+      metaPath: relMetaPath,
+      warnings,
     };
     fs.writeFileSync(metaPath, JSON.stringify(record, null, 2), 'utf-8');
 
@@ -463,7 +617,19 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       outputUrl: record.videoUrl,
       srtUrl: record.srtUrl,
       vttUrl: record.vttUrl,
-      message: `Saved to /outputs/${mp4Filename}`,
+      metaUrl: record.metaUrl,
+      outputPath: relMp4Path,
+      srtPath: relSrtPath,
+      vttPath: relVttPath,
+      metaPath: relMetaPath,
+      durationSec: probed.durationSec,
+      width: probed.width,
+      height: probed.height,
+      resolution,
+      fps: probed.fps,
+      sizeBytes,
+      warnings,
+      message: `Saved to /${relMp4Path}`,
     };
 
     try {
@@ -521,6 +687,7 @@ export function listOutputs(): OutputRecord[] {
       }
     }
 
+    const jsonExists = fs.existsSync(metaPath);
     return {
       filename: mp4,
       title: meta.title || base,
@@ -529,11 +696,20 @@ export function listOutputs(): OutputRecord[] {
       aspectRatio: meta.aspectRatio || '16:9',
       durationSec: meta.durationSec || 0,
       fps: meta.fps || 30,
+      width: meta.width,
+      height: meta.height,
+      resolution: meta.resolution,
       sizeBytes: stat.size,
       createdAt: meta.createdAt || stat.mtime.toISOString(),
       videoUrl: `/api/outputs/${encodeURIComponent(mp4)}`,
       srtUrl: srtExists ? `/api/outputs/${encodeURIComponent(`${base}.srt`)}` : undefined,
       vttUrl: vttExists ? `/api/outputs/${encodeURIComponent(`${base}.vtt`)}` : undefined,
+      metaUrl: jsonExists ? `/api/outputs/${encodeURIComponent(`${base}.json`)}` : undefined,
+      outputPath: meta.outputPath || `outputs/${mp4}`,
+      srtPath: srtExists ? meta.srtPath || `outputs/${base}.srt` : undefined,
+      vttPath: vttExists ? meta.vttPath || `outputs/${base}.vtt` : undefined,
+      metaPath: jsonExists ? meta.metaPath || `outputs/${base}.json` : undefined,
+      warnings: Array.isArray(meta.warnings) ? meta.warnings : undefined,
     };
   });
 

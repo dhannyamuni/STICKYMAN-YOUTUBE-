@@ -36,6 +36,7 @@ import {
 import {
   appendRenderFrames,
   cancelRenderSession,
+  cleanupStaleTempRenders,
   deleteOutput,
   finalizeRenderSession,
   getRenderStatus,
@@ -51,6 +52,7 @@ import {
 import type { LocalAudioAsset } from './src/shared/types.ts';
 
 ensureStudioDirectories();
+cleanupStaleTempRenders(24);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
@@ -65,6 +67,8 @@ app.use((_req, res, next) => {
   next();
 });
 
+// Higher body limit specifically for batched 1080x1920 lossless PNG frame uploads
+app.use('/api/render/:id/frames', express.json({ limit: '80mb' }));
 app.use(express.json({ limit: '35mb' }));
 
 // ── Health check endpoint (for production readiness probes) ──────────────────
@@ -643,12 +647,20 @@ app.get('/api/outputs/:filename', (req, res) => {
   }
   const ext = path.extname(filePath).toLowerCase();
   const mime =
-    ext === '.mp4' ? 'video/mp4' : ext === '.srt' ? 'application/x-subrip; charset=utf-8' : 'text/vtt; charset=utf-8';
+    ext === '.mp4'
+      ? 'video/mp4'
+      : ext === '.srt'
+        ? 'application/x-subrip; charset=utf-8'
+        : ext === '.json'
+          ? 'application/json; charset=utf-8'
+          : 'text/vtt; charset=utf-8';
   if (ext === '.mp4') {
     sendFileWithRange(req, res, filePath, mime);
   } else {
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(req.params.filename)}"`);
+    if (ext !== '.json') {
+      res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(req.params.filename)}"`);
+    }
     fs.createReadStream(filePath).pipe(res);
   }
 });
@@ -720,6 +732,9 @@ async function startServer() {
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Stickman Video Director (${isProd ? 'production' : 'development'}) running at http://localhost:${PORT}`);
   });
+  // Allow long 60s 1080x1920 Shorts FFmpeg encodes without premature request timeouts
+  server.requestTimeout = 10 * 60 * 1000;
+  server.headersTimeout = 10 * 60 * 1000 + 10000;
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down gracefully...`);

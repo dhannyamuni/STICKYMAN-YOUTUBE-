@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-dotenv.config({ path: '.env.local' });
+dotenv.config({ path: '.env.local', override: true });
 dotenv.config();
 
 import { runDoctorChecks } from '../server/doctor.ts';
@@ -9,12 +9,14 @@ async function main() {
   const report = await runDoctorChecks();
 
   for (const check of report.checks) {
-    const tag =
-      check.status === 'ready'
-        ? '[OK]     '
+    const isInfoOnly = check.id === 'audio-assets' && (check.version?.startsWith('0 BGM · 0 SFX') ?? false);
+    const tag = isInfoOnly
+      ? '[INFO]   '
+      : check.status === 'ready'
+        ? '[PASS]   '
         : check.required
-          ? '[MISSING]'
-          : '[OFFLINE]';
+          ? '[FAIL]   '
+          : '[WARN]   ';
     const ver = check.version ? ` (${check.version})` : '';
     console.log(`${tag} ${check.label}${ver}`);
     console.log(`          ${check.details}`);
@@ -36,10 +38,10 @@ async function main() {
   console.log(`Ollama Endpoint:         ${report.ollamaBaseUrl} (model: ${report.ollamaModel})`);
 
   if (report.allRequiredReady) {
-    console.log('\nAll required rendering tools are installed. Run `bun run dev` (or `npm run dev`) to launch the studio.\n');
+    console.log('\nAll required production dependencies passed. Run `bun run dev` (or `npm run dev`) to launch the studio.\n');
     process.exit(0);
   } else {
-    console.log('\nOne or more required tools are missing. Install them above and re-run `bun run doctor` (or `npm run doctor`).\n');
+    console.log('\nOne or more required checks FAILED. Install/fix the items marked [FAIL] above and re-run `bun run doctor`.\n');
     process.exit(1);
   }
 }

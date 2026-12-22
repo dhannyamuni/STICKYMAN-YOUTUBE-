@@ -108,6 +108,32 @@ A self-hosted web studio that turns any script or topic into a finished 1080p MP
 - `bun run qa:check` — Run the automated end-to-end QA suite and write `/outputs/qa-check-test.mp4`
 - `bun run clean` — Remove `dist`, `server.js`, and `tmp-renders`
 
+## Production Checklist
+
+For reliable daily YouTube Shorts generation and downstream automation (e.g., an **n8n** YouTube upload workflow):
+
+1. **Recommended Environment Variables (`.env.local` or runtime secrets)**:
+   - `PORT=3000` and `NODE_ENV=production`
+   - `OLLAMA_BASE_URL=http://127.0.0.1:11434` and `OLLAMA_MODEL=qwen2.5:3b-instruct`
+   - `GEMINI_API_KEY=...` (recommended backup so malformed/truncated local JSON or offline Ollama falls back cleanly to Gemini)
+   - `EDGE_TTS_VOICE=en-US-AndrewNeural` (or a Tamil voice such as `ta-IN-ValluvarNeural`)
+   - `VIDEO_PROVIDER=mock` for $0 local rendering (or set `FAL_KEY` / `REPLICATE_API_TOKEN` / `KLING_API_KEY` for cloud video clips)
+2. **System Libraries & Tamil Fonts**:
+   - Ensure `ffmpeg` and `ffprobe` are on `PATH`.
+   - For Tamil Shorts captions, install Cairo/Pango/GLib + `Noto Sans Tamil`:
+     - Debian/Ubuntu: `sudo apt-get install -y ffmpeg libcairo2 libpango-1.0-0 libpangocairo-1.0-0 libglib2.0-0 fonts-noto-core fontconfig && fc-cache -fv`
+     - macOS: `brew install ffmpeg cairo pango glib font-noto-sans-tamil`
+   - Run `bun run doctor` before scheduling automated runs; verify `ffmpeg`, `ffprobe`, `edge-tts`, and writable `outputs/` & `tmp-renders/` all report `[PASS]`.
+3. **Temp Disk Hygiene & Export Limits**:
+   - Stale `tmp-renders/render-*` folders and old TTS temp clips older than 24 hours are automatically pruned on server startup and before each new render session, as well as immediately on cancelled/failed exports.
+   - `/api/render/:id/frames` accepts up to `80mb` per batch, and the client dynamically chunks lossless PNG frames (max 3 frames or ~16 MB per request) so 60s `1080×1920` Shorts upload reliably without HTTP 413 or timeout errors.
+4. **Output Artifacts for Automation (`outputs/` & `/api/render/:id/finish`)**:
+   - Every completed export writes four atomic companion files inside `outputs/`:
+     - `<slug>-<quality>-<ts>.mp4` — H.264/AAC video with `+faststart`
+     - `<slug>-<quality>-<ts>.srt` and `.vtt` — synced subtitle tracks
+     - `<slug>-<quality>-<ts>.json` — structured manifest containing `outputPath`, `srtPath`, `vttPath`, `metaPath`, `durationSec`, `width`, `height`, `resolution`, `fps`, `sizeBytes`, and `warnings`
+   - The `POST /api/render/:id/finish` response returns the same structured fields directly for immediate consumption by n8n or webhook pipelines.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

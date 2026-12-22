@@ -188,7 +188,18 @@ export interface Project {
 }
 
 export interface DoctorCheck {
-  id: 'node' | 'python' | 'edge-tts' | 'ffmpeg' | 'ollama';
+  id:
+    | 'node'
+    | 'python'
+    | 'edge-tts'
+    | 'ffmpeg'
+    | 'ffprobe'
+    | 'harfbuzz'
+    | 'tamil-font'
+    | 'llm'
+    | 'ollama'
+    | 'storage'
+    | 'audio-assets';
   label: string;
   required: boolean;
   status: 'ready' | 'missing' | 'offline';
@@ -222,7 +233,19 @@ export interface RenderJobStatus {
   outputUrl?: string;
   srtUrl?: string;
   vttUrl?: string;
+  metaUrl?: string;
   outputFilename?: string;
+  outputPath?: string;
+  srtPath?: string;
+  vttPath?: string;
+  metaPath?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  resolution?: string;
+  fps?: number;
+  sizeBytes?: number;
+  warnings?: string[];
   error?: string;
 }
 
@@ -234,11 +257,20 @@ export interface OutputRecord {
   aspectRatio: AspectRatio;
   durationSec: number;
   fps: number;
+  width?: number;
+  height?: number;
+  resolution?: string;
   sizeBytes: number;
   createdAt: string;
   videoUrl: string;
   srtUrl?: string;
   vttUrl?: string;
+  metaUrl?: string;
+  outputPath?: string;
+  srtPath?: string;
+  vttPath?: string;
+  metaPath?: string;
+  warnings?: string[];
 }
 
 export interface LocalAudioAsset {

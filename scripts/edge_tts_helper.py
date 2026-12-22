@@ -3,10 +3,15 @@
 
 import asyncio
 import json
+import os
 import sys
 
+MIN_VALID_MP3_BYTES = 100
+ATTEMPT_TIMEOUT_SEC = 25.0
+MAX_ATTEMPTS = 3
 
-async def synthesize(text: str, voice: str, rate: str, out_mp3: str) -> dict:
+
+async def synthesize_once(text: str, voice: str, rate: str, out_mp3: str) -> dict:
     import edge_tts  # noqa: PLC0415
 
     # edge-tts v7 accepts boundary="WordBoundary"; fall back cleanly for v6
@@ -18,32 +23,68 @@ async def synthesize(text: str, voice: str, rate: str, out_mp3: str) -> dict:
     word_timings = []
     audio_bytes = bytearray()
 
-    async for chunk in communicate.stream():
-        ctype = chunk.get("type")
-        if ctype == "audio":
-            audio_bytes.extend(chunk.get("data", b""))
-        elif ctype == "WordBoundary":
-            # offset & duration are in 100-nanosecond ticks
-            offset_sec = float(chunk.get("offset", 0)) / 10_000_000.0
-            dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
-            word = str(chunk.get("text", "")).strip()
-            if word:
-                word_timings.append(
-                    {
-                        "word": word,
-                        "startSec": round(offset_sec, 3),
-                        "endSec": round(offset_sec + max(0.05, dur_sec), 3),
-                    }
-                )
+    async def _stream() -> None:
+        async for chunk in communicate.stream():
+            ctype = chunk.get("type")
+            if ctype == "audio":
+                audio_bytes.extend(chunk.get("data", b""))
+            elif ctype == "WordBoundary":
+                # offset & duration are in 100-nanosecond ticks
+                offset_sec = float(chunk.get("offset", 0)) / 10_000_000.0
+                dur_sec = float(chunk.get("duration", 0)) / 10_000_000.0
+                word = str(chunk.get("text", "")).strip()
+                if word:
+                    word_timings.append(
+                        {
+                            "word": word,
+                            "startSec": round(offset_sec, 3),
+                            "endSec": round(offset_sec + max(0.05, dur_sec), 3),
+                        }
+                    )
 
-    with open(out_mp3, "wb") as f:
-        f.write(audio_bytes)
+    await asyncio.wait_for(_stream(), timeout=ATTEMPT_TIMEOUT_SEC)
+
+    if len(audio_bytes) < MIN_VALID_MP3_BYTES:
+        raise RuntimeError(f"edge-tts returned empty audio output ({len(audio_bytes)} bytes).")
+
+    tmp_path = f"{out_mp3}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(audio_bytes)
+        if os.path.getsize(tmp_path) < MIN_VALID_MP3_BYTES:
+            raise RuntimeError("Written MP3 file is empty.")
+        os.replace(tmp_path, out_mp3)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
     duration_sec = 0.0
     if word_timings:
         duration_sec = round(max(w["endSec"] for w in word_timings) + 0.35, 3)
 
-    return {"ok": True, "wordTimings": word_timings, "durationSec": duration_sec}
+    return {"ok": True, "wordTimings": word_timings, "durationSec": duration_sec, "sizeBytes": len(audio_bytes)}
+
+
+async def synthesize(text: str, voice: str, rate: str, out_mp3: str) -> dict:
+    last_exc: Exception | None = None
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            return await synthesize_once(text, voice, rate, out_mp3)
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if os.path.exists(out_mp3) and os.path.getsize(out_mp3) < MIN_VALID_MP3_BYTES:
+                try:
+                    os.unlink(out_mp3)
+                except OSError:
+                    pass
+            if attempt >= MAX_ATTEMPTS:
+                break
+            await asyncio.sleep(0.8 * attempt)
+    raise RuntimeError(f"edge-tts failed for voice '{voice}' after {MAX_ATTEMPTS} attempts: {last_exc}")
 
 
 def main() -> int:

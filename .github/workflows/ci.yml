@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Lint, Build, Python Syntax & QA Smoke Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system dependencies (FFmpeg, Cairo/Pango/HarfBuzz, Noto Sans Tamil)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libcairo2 \
+            libpango-1.0-0 \
+            libpangocairo-1.0-0 \
+            libglib2.0-0 \
+            fonts-noto-core \
+            fontconfig
+          fc-cache -fv
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Validate Python scripts syntax
+        run: python3 -m py_compile scripts/edge_tts_helper.py scripts/render-harfbuzz-overlay.py
+
+      - name: Type-check
+        run: bun run lint
+
+      - name: Production build
+        run: bun run build
+
+      - name: Run QA smoke suite
+        run: bun run qa:check

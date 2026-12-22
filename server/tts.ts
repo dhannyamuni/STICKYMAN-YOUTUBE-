@@ -57,6 +57,53 @@ async function probeAudioDuration(filePath: string): Promise<number | null> {
   }
 }
 
+const MIN_VALID_MP3_BYTES = 100;
+const EDGE_TTS_ATTEMPT_TIMEOUT_MS = 25000;
+const TRANSIENT_TTS_ERROR_RE =
+  /429|502|503|504|rate.?limit|timeout|timed out|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT|ENOTFOUND|socket hang up|fetch failed|websocket|1006|1011|1013|closed before turn\.end|NoAudioReceived|empty audio/i;
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function removeFileQuietly(filePath?: string): void {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup failures
+  }
+}
+
+function formatTtsErrorMessage(err: unknown, voice: string, attempts: number): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/429|rate.?limit/i.test(raw)) {
+    return `Microsoft Edge TTS rate limit reached for voice "${voice}" after ${attempts} attempt(s). Wait 15-30 seconds and retry. (${raw})`;
+  }
+  if (/timed out|timeout|ETIMEDOUT/i.test(raw)) {
+    return `Microsoft Edge TTS timed out for voice "${voice}" after ${attempts} attempt(s). Check internet connectivity or retry with shorter narration. (${raw})`;
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|fetch failed/i.test(raw)) {
+    return `Network error connecting to Microsoft Edge TTS for voice "${voice}" after ${attempts} attempt(s). Check network/firewall settings. (${raw})`;
+  }
+  if (/NoAudioReceived|empty audio/i.test(raw)) {
+    return `Microsoft Edge TTS returned empty audio for voice "${voice}". Verify the text contains speakable characters and retry.`;
+  }
+  return `Microsoft Edge TTS failed for voice "${voice}" after ${attempts} attempt(s): ${raw}`;
+}
+
 async function synthesizeViaNodeEdgeTtsOnce(params: {
   text: string;
   voice: string;
@@ -77,31 +124,52 @@ async function synthesizeViaNodeEdgeTtsOnce(params: {
   const audioChunks: Buffer[] = [];
   const wordTimings: WordTiming[] = [];
 
-  for await (const chunk of tts.streamAudio(params.text)) {
-    if (Buffer.isBuffer(chunk)) {
-      audioChunks.push(chunk);
-    } else if (chunk && typeof chunk === 'object' && 'part' in chunk) {
-      const word = String(chunk.part || '').trim();
-      const startSec = Math.max(0, Number(chunk.start || 0) / 1000);
-      const rawEndSec = Number(chunk.end || 0) / 1000;
-      const endSec = Math.max(startSec + 0.05, rawEndSec);
-      if (word) {
-        wordTimings.push({
-          word,
-          startSec: Number(startSec.toFixed(3)),
-          endSec: Number(endSec.toFixed(3)),
-        });
+  await withTimeout(
+    (async () => {
+      for await (const chunk of tts.streamAudio(params.text)) {
+        if (Buffer.isBuffer(chunk)) {
+          audioChunks.push(chunk);
+        } else if (chunk && typeof chunk === 'object' && 'part' in chunk) {
+          const word = String(chunk.part || '').trim();
+          const startSec = Math.max(0, Number(chunk.start || 0) / 1000);
+          const rawEndSec = Number(chunk.end || 0) / 1000;
+          const endSec = Math.max(startSec + 0.05, rawEndSec);
+          if (word) {
+            wordTimings.push({
+              word,
+              startSec: Number(startSec.toFixed(3)),
+              endSec: Number(endSec.toFixed(3)),
+            });
+          }
+        }
       }
-    }
-  }
+    })(),
+    EDGE_TTS_ATTEMPT_TIMEOUT_MS,
+    `Edge TTS (${params.voice})`,
+  );
 
   if (audioChunks.length === 0) {
     throw new Error('Microsoft Edge TTS returned empty audio stream.');
   }
 
   const audioBuf = Buffer.concat(audioChunks);
+  if (audioBuf.length < MIN_VALID_MP3_BYTES) {
+    throw new Error(`Microsoft Edge TTS returned empty audio payload (${audioBuf.length} bytes).`);
+  }
+
   if (params.outMp3) {
-    fs.writeFileSync(params.outMp3, audioBuf);
+    const tmpPath = `${params.outMp3}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, audioBuf);
+      const stat = fs.statSync(tmpPath);
+      if (stat.size < MIN_VALID_MP3_BYTES) {
+        throw new Error(`Written TTS audio file is empty (${stat.size} bytes).`);
+      }
+      fs.renameSync(tmpPath, params.outMp3);
+    } catch (writeErr) {
+      removeFileQuietly(tmpPath);
+      throw writeErr;
+    }
   }
 
   const durationSec =
@@ -119,21 +187,27 @@ async function synthesizeViaNodeEdgeTts(params: {
   pitch: string;
   outMp3?: string;
 }): Promise<{ audioBuf: Buffer; wordTimings: WordTiming[]; durationSec: number }> {
+  const maxAttempts = 4;
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await synthesizeViaNodeEdgeTtsOnce(params);
     } catch (err) {
       lastErr = err;
+      removeFileQuietly(params.outMp3);
       const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = /429|timeout|timed out|ECONNRESET|closed before turn\.end|NoAudioReceived|empty audio/i.test(msg);
-      if (!isTransient || attempt === 3) {
-        throw err;
+      const isTransient = TRANSIENT_TTS_ERROR_RE.test(msg);
+      if (!isTransient || attempt === maxAttempts) {
+        throw new Error(formatTtsErrorMessage(err, params.voice, attempt));
       }
-      await sleep(1100 * (attempt + 1) + Math.floor(Math.random() * 250));
+      const delayMs = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
+      console.warn(
+        `[tts] Transient Edge TTS error for "${params.voice}" (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${msg}`,
+      );
+      await sleep(delayMs);
     }
   }
-  throw lastErr;
+  throw new Error(formatTtsErrorMessage(lastErr, params.voice, maxAttempts));
 }
 
 function runPythonHelper(
@@ -381,6 +455,13 @@ export async function synthesizeScenesWithEdgeTts(params: {
       wordTimings = pyRes.wordTimings || [];
       rawDurationSec = pyRes.durationSec || 0;
       engineUsed = 'python-edge-tts';
+    }
+
+    if (!fs.existsSync(outMp3) || fs.statSync(outMp3).size < MIN_VALID_MP3_BYTES) {
+      removeFileQuietly(outMp3);
+      throw new Error(
+        `TTS synthesis produced empty or missing audio for scene ${i + 1} (${sceneVoice}). Refusing to proceed to FFmpeg.`,
+      );
     }
 
     const probed = await probeAudioDuration(outMp3);

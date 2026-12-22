@@ -62,8 +62,36 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Unable to initialize offscreen Canvas context.');
 
-  const batchSize = 10;
+  const batchSize = usePng ? 3 : 10;
+  const maxBatchBytes = 16 * 1024 * 1024;
   let batch: Array<{ index: number; dataUrl: string }> = [];
+  let batchBytes = 0;
+
+  const uploadBatch = async (payload: Array<{ index: number; dataUrl: string }>): Promise<RenderJobStatus> => {
+    let lastErr: Error | null = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const upRes = await fetch(`/api/render/${encodeURIComponent(job.id)}/frames`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ frames: payload }),
+        });
+        if (upRes.ok) {
+          return (await upRes.json()) as RenderJobStatus;
+        }
+        const err = (await upRes.json().catch(() => ({}))) as { error?: string };
+        lastErr = new Error(err.error || `Frame upload failed (HTTP ${upRes.status}).`);
+        if (upRes.status === 413 || upRes.status === 400 || upRes.status === 404) {
+          throw lastErr;
+        }
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error('Frame upload failed.');
+        if (attempt >= 2) throw lastErr;
+        await new Promise((r) => setTimeout(r, 400 * attempt));
+      }
+    }
+    throw lastErr || new Error('Frame upload failed.');
+  };
 
   try {
     for (let i = 0; i < totalFrames; i++) {
@@ -85,19 +113,12 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
         ? canvas.toDataURL('image/png')
         : canvas.toDataURL('image/jpeg', jpegQuality);
       batch.push({ index: i, dataUrl });
+      batchBytes += dataUrl.length;
 
-      if (batch.length >= batchSize || i === totalFrames - 1) {
-        const upRes = await fetch(`/api/render/${encodeURIComponent(job.id)}/frames`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ frames: batch }),
-        });
+      if (batch.length >= batchSize || batchBytes >= maxBatchBytes || i === totalFrames - 1) {
+        const status = await uploadBatch(batch);
         batch = [];
-        if (!upRes.ok) {
-          const err = (await upRes.json().catch(() => ({}))) as { error?: string };
-          throw new Error(err.error || 'Frame upload failed.');
-        }
-        const status = (await upRes.json()) as RenderJobStatus;
+        batchBytes = 0;
         onProgress(status);
         // Yield briefly so progress bar paints smoothly
         await new Promise((r) => setTimeout(r, 0));
@@ -123,9 +144,7 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
     onProgress(finalStatus);
     return finalStatus;
   } catch (err) {
-    if (signal.aborted) {
-      await fetch(`/api/render/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).catch(() => {});
-    }
+    await fetch(`/api/render/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).catch(() => {});
     throw err;
   }
 }

@@ -48,6 +48,7 @@ export interface OllamaCallResult {
   text: string;
   latencyMs: number;
   model: string;
+  truncated?: boolean;
 }
 
 export class LlmAdapterError extends Error {
@@ -235,7 +236,11 @@ export async function callOllamaChat(params: {
     ],
     options: {
       ...(Number.isFinite(params.temperature) ? { temperature: Math.max(0, Math.min(1.5, params.temperature!)) } : {}),
-      ...(Number.isFinite(params.maxTokens) ? { num_predict: Math.max(64, Math.min(4096, Math.round(params.maxTokens!))) } : {}),
+      num_predict: Number.isFinite(params.maxTokens)
+        ? Math.max(64, Math.min(4096, Math.round(params.maxTokens!)))
+        : params.jsonMode
+          ? 2048
+          : 1024,
     },
   };
   if (params.jsonMode) {
@@ -280,12 +285,16 @@ export async function callOllamaChat(params: {
       );
     }
 
-    const data = (await resp.json()) as { message?: { content?: string } };
+    const data = (await resp.json()) as { message?: { content?: string }; done_reason?: string };
     const text = (data.message?.content || '').trim();
+    const truncated = data.done_reason === 'length';
     if (!text) {
       throw new LlmAdapterError(`Ollama model "${model}" returned an empty response.`, 'error', true);
     }
-    return { text, latencyMs: Date.now() - startTs, model };
+    if (truncated) {
+      console.warn(`[ollama] Response from "${model}" hit token limit (done_reason=length).`);
+    }
+    return { text, latencyMs: Date.now() - startTs, model, truncated };
   } catch (err) {
     clearTimeout(timer);
     if (err instanceof LlmAdapterError) throw err;

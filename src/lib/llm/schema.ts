@@ -139,22 +139,91 @@ export const SINGLE_SCENE_JSON_SCHEMA = {
   required: ['narration'],
 };
 
+function repairCommonJsonIssues(raw: string): string {
+  // Remove trailing commas before closing } or ]
+  let text = raw.replace(/,\s*([}\]])/g, '$1');
+
+  // If truncated inside an open string or missing closing brackets/braces, balance them
+  let inString = false;
+  let escape = false;
+  const stack: string[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escape) {
+      escape = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escape = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if ((ch === '}' || ch === ']') && stack.length > 0 && stack[stack.length - 1] === ch) {
+      stack.pop();
+    }
+  }
+  if (inString) text += '"';
+  // Strip any trailing dangling key/colon/comma before closing
+  if (stack.length > 0) {
+    text = text.replace(/,\s*$/, '').replace(/:\s*$/, ': ""');
+    while (stack.length > 0) {
+      text += stack.pop();
+    }
+    text = text.replace(/,\s*([}\]])/g, '$1');
+  }
+  return text;
+}
+
 export function extractJsonObject(raw: string): unknown {
   const trimmed = raw
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(trimmed.slice(start, end + 1));
-    }
-    throw new Error('Model response did not contain valid JSON.');
+  const candidates: string[] = [trimmed];
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    candidates.push(trimmed.slice(start, end + 1));
+  } else if (start >= 0) {
+    // Truncated JSON with no closing brace yet
+    candidates.push(trimmed.slice(start));
   }
+
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try repaired variant
+    }
+    try {
+      return JSON.parse(repairCommonJsonIssues(candidate));
+    } catch {
+      // continue to next candidate
+    }
+  }
+  throw new Error('Model response did not contain valid JSON.');
+}
+
+export function validateSingleSceneShape(parsed: unknown): { ok: true } | { ok: false; error: string } {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Scene value is not a JSON object.' };
+  }
+  const item = parsed as Record<string, unknown>;
+  const dlg = item.dialogue && typeof item.dialogue === 'object' ? (item.dialogue as Record<string, unknown>) : null;
+  const hasLine =
+    (typeof item.narration === 'string' && item.narration.trim().length > 0) ||
+    (dlg !== null && typeof dlg.line === 'string' && dlg.line.trim().length > 0);
+  if (!hasLine) {
+    return { ok: false, error: 'Scene is missing a non-empty "narration" or "dialogue.line".' };
+  }
+  return { ok: true };
 }
 
 export function validateStoryboardShape(parsed: unknown): { ok: true } | { ok: false; error: string } {

@@ -13,9 +13,11 @@ import {
   parseScriptOffline,
   SINGLE_SCENE_JSON_SCHEMA,
   STORYBOARD_JSON_SCHEMA,
+  validateSingleSceneShape,
   validateStoryboardShape,
 } from '../src/lib/llm/index.ts';
 import type { LlmProviderId, RouterSettings } from '../src/lib/llm/types.ts';
+import { callGeminiInteraction, isGeminiConfigured } from './llm/gemini.ts';
 import { resolveTaskModel, runWithFallback, sanitizeRouterSettings } from './llm/router.ts';
 
 function buildSystemPrompt(
@@ -180,6 +182,10 @@ export async function generateStoryboard(params: {
       jsonSchema: STORYBOARD_JSON_SCHEMA,
     });
 
+    let finalProvider: LlmProviderId = call.provider;
+    let finalModel = call.model;
+    let usedFallback = call.usedFallback;
+    let fallbackReason = call.fallbackReason;
     let repairedJson = false;
     let parsed: unknown;
     let validationError = '';
@@ -192,8 +198,9 @@ export async function generateStoryboard(params: {
       validationError = err instanceof Error ? err.message : 'Invalid JSON syntax.';
     }
 
-    // One compact repair pass using the fast JSON storyboard model if parsing/validation failed
+    // One compact repair pass with strict validation if parsing/validation failed
     if (validationError) {
+      console.warn(`[storyboard] Primary output from ${call.provider}:${call.model} failed validation (${validationError}). Attempting JSON repair...`);
       try {
         const repairCall = await runWithFallback({
           settings,
@@ -203,26 +210,71 @@ export async function generateStoryboard(params: {
           jsonMode: true,
           jsonSchema: STORYBOARD_JSON_SCHEMA,
         });
-        parsed = extractJsonObject(repairCall.text);
+        const repairedCandidate = extractJsonObject(repairCall.text);
+        const repairCheck = validateStoryboardShape(repairedCandidate);
+        if (!repairCheck.ok) {
+          throw new Error(repairCheck.error);
+        }
+        parsed = repairedCandidate;
+        finalProvider = repairCall.provider;
+        finalModel = repairCall.model;
         repairedJson = true;
+        validationError = '';
       } catch (repairErr) {
         const msg = repairErr instanceof Error ? repairErr.message : validationError;
-        throw new Error(`Storyboard JSON validation failed after repair attempt: ${msg}`);
+        validationError = `Storyboard JSON validation failed after repair attempt: ${msg}`;
       }
+    }
+
+    // Clean cross-provider fallback to Gemini when Ollama returns unrecoverable malformed/truncated JSON
+    if (validationError && call.provider !== 'gemini' && isGeminiConfigured()) {
+      console.warn(`[storyboard] Repair failed (${validationError}). Falling back to Gemini API...`);
+      const geminiModel = settings.fallbackModel.provider === 'gemini'
+        ? settings.fallbackModel.model
+        : 'gemini-3.5-flash-lite';
+      try {
+        const gemRes = await callGeminiInteraction({
+          model: geminiModel,
+          systemPrompt,
+          userPrompt,
+          jsonSchema: STORYBOARD_JSON_SCHEMA,
+          temperature: settings.taskParams.storyboard.temperature,
+          maxTokens: Math.max(1024, settings.taskParams.storyboard.maxTokens),
+          timeoutSec: settings.timeoutSec,
+        });
+        const gemParsed = extractJsonObject(gemRes.text);
+        const gemCheck = validateStoryboardShape(gemParsed);
+        if (!gemCheck.ok) {
+          throw new Error(gemCheck.error);
+        }
+        parsed = gemParsed;
+        finalProvider = 'gemini';
+        finalModel = gemRes.model;
+        usedFallback = true;
+        fallbackReason = `${call.provider}:${call.model} returned malformed JSON (${validationError})`;
+        validationError = '';
+      } catch (gemErr) {
+        const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr);
+        throw new Error(`${validationError}; Gemini fallback failed: ${gemMsg}`);
+      }
+    }
+
+    if (validationError) {
+      throw new Error(validationError);
     }
 
     const normalized = normalizeStoryboardObject(parsed, params.targetDurationSec, activeCast);
     return {
-      provider: call.provider,
-      model: call.model,
-      usedFallback: call.usedFallback,
-      fallbackReason: call.fallbackReason,
+      provider: finalProvider,
+      model: finalModel,
+      usedFallback,
+      fallbackReason,
       repairedJson,
       latencyMs: Date.now() - overallStart,
       estimatedTokens: estimateTokensAndCost(
         promptText,
-        call.provider,
-        call.model,
+        finalProvider,
+        finalModel,
         params.targetDurationSec,
       ),
       ...normalized,
@@ -321,7 +373,49 @@ export async function regenerateSingleScene(params: {
       jsonMode: true,
       jsonSchema: SINGLE_SCENE_JSON_SCHEMA,
     });
-    const parsed = extractJsonObject(call.text);
+    let parsed: unknown;
+    let finalProvider: LlmProviderId = call.provider;
+    let finalModel = call.model;
+    let usedFallback = call.usedFallback;
+    let fallbackReason = call.fallbackReason;
+    let sceneErr = '';
+
+    try {
+      parsed = extractJsonObject(call.text);
+      const check = validateSingleSceneShape(parsed);
+      if (!check.ok) sceneErr = check.error;
+    } catch (err) {
+      sceneErr = err instanceof Error ? err.message : 'Invalid scene JSON.';
+    }
+
+    if (sceneErr && call.provider !== 'gemini' && isGeminiConfigured()) {
+      const geminiModel = settings.fallbackModel.provider === 'gemini'
+        ? settings.fallbackModel.model
+        : 'gemini-3.5-flash-lite';
+      const gemRes = await callGeminiInteraction({
+        model: geminiModel,
+        systemPrompt,
+        userPrompt,
+        jsonSchema: SINGLE_SCENE_JSON_SCHEMA,
+        temperature: settings.taskParams.visual.temperature,
+        maxTokens: Math.max(512, settings.taskParams.visual.maxTokens),
+        timeoutSec: settings.timeoutSec,
+      });
+      const gemParsed = extractJsonObject(gemRes.text);
+      const gemCheck = validateSingleSceneShape(gemParsed);
+      if (!gemCheck.ok) throw new Error(`Gemini fallback scene invalid: ${gemCheck.error}`);
+      parsed = gemParsed;
+      finalProvider = 'gemini';
+      finalModel = gemRes.model;
+      usedFallback = true;
+      fallbackReason = `${call.provider}:${call.model} returned invalid JSON (${sceneErr})`;
+      sceneErr = '';
+    }
+
+    if (sceneErr) {
+      throw new Error(`Scene JSON validation failed: ${sceneErr}`);
+    }
+
     const scene = normalizeSingleScene(
       parsed,
       params.sceneIndex,
@@ -331,10 +425,10 @@ export async function regenerateSingleScene(params: {
       params.targetScene.id,
     );
     return {
-      provider: call.provider,
-      model: call.model,
-      usedFallback: call.usedFallback,
-      fallbackReason: call.fallbackReason,
+      provider: finalProvider,
+      model: finalModel,
+      usedFallback,
+      fallbackReason,
       latencyMs: Date.now() - startTs,
       scene,
     };
