@@ -114,37 +114,78 @@ function listBackgroundBucket(): LocalAudioAsset[] {
     });
 }
 
-function sendFileWithRange(req: express.Request, res: express.Response, filePath: string, contentType: string): void {
+function sendFileWithRange(
+  req: express.Request,
+  res: express.Response,
+  filePath: string,
+  contentType: string,
+  opts?: { downloadFilename?: string; cacheControl?: string },
+): void {
   const stat = fs.statSync(filePath);
   const total = stat.size;
   const range = req.headers.range;
+  const commonHeaders: Record<string, string | number> = {
+    'Accept-Ranges': 'bytes',
+    'Content-Type': contentType,
+  };
+  if (opts?.cacheControl) {
+    commonHeaders['Cache-Control'] = opts.cacheControl;
+  }
+  if (opts?.downloadFilename) {
+    const safeDownload = sanitizeFilename(opts.downloadFilename);
+    commonHeaders['Content-Disposition'] =
+      range && req.query.download !== '1'
+        ? `inline; filename="${safeDownload}"`
+        : `attachment; filename="${safeDownload}"`;
+  }
+
+  const pipeStream = (stream: fs.ReadStream) => {
+    req.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
+    stream.on('error', (err) => {
+      console.error(`[stream] Error streaming ${filePath}:`, err.message);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Failed to read output file.' });
+      } else {
+        res.destroy(err);
+      }
+    });
+    stream.pipe(res);
+  };
 
   if (range) {
     const match = range.match(/bytes=(\d+)-(\d*)/);
     if (!match) {
-      res.status(416).end();
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
       return;
     }
     const start = Number(match[1]);
     const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
-    if (start >= total || start > end) {
-      res.status(416).end();
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= total || start > end) {
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
       return;
     }
     res.writeHead(206, {
+      ...commonHeaders,
       'Content-Range': `bytes ${start}-${end}/${total}`,
-      'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
-      'Content-Type': contentType,
     });
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    pipeStream(fs.createReadStream(filePath, { start, end }));
   } else {
     res.writeHead(200, {
+      ...commonHeaders,
       'Content-Length': total,
-      'Accept-Ranges': 'bytes',
-      'Content-Type': contentType,
     });
-    fs.createReadStream(filePath).pipe(res);
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    pipeStream(fs.createReadStream(filePath));
   }
 }
 
@@ -655,13 +696,26 @@ app.get('/api/outputs/:filename', (req, res) => {
           ? 'application/json; charset=utf-8'
           : 'text/vtt; charset=utf-8';
   if (ext === '.mp4') {
-    sendFileWithRange(req, res, filePath, mime);
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) {
+      res.status(500).json({ error: 'Output MP4 file is empty or corrupted.' });
+      return;
+    }
+    sendFileWithRange(req, res, filePath, mime, {
+      downloadFilename: req.params.filename,
+      cacheControl: 'no-store',
+    });
   } else {
     res.setHeader('Content-Type', mime);
     if (ext !== '.json') {
       res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(req.params.filename)}"`);
     }
-    fs.createReadStream(filePath).pipe(res);
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', (err) => {
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to read file.' });
+      else res.destroy(err);
+    });
+    stream.pipe(res);
   }
 });
 

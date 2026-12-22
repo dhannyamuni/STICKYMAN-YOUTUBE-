@@ -9,6 +9,52 @@ export interface RunRenderOptions {
   onProgress: (status: RenderJobStatus) => void;
 }
 
+export async function downloadVerifiedMp4(url: string, filename: string): Promise<void> {
+  const safeUrl = url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
+  const res = await fetch(safeUrl, { cache: 'no-store' });
+  if (!res.ok) {
+    let message = `Download failed (HTTP ${res.status}).`;
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (body.error) message = body.error;
+    }
+    throw new Error(message);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('video/mp4')) {
+    throw new Error(
+      `Server returned unexpected Content-Type "${contentType || 'unknown'}" instead of video/mp4. Refusing to save a corrupted file.`,
+    );
+  }
+
+  const blob = await res.blob();
+  if (blob.size < 64) {
+    throw new Error(`Downloaded MP4 is unexpectedly small (${blob.size} bytes).`);
+  }
+
+  const headerBytes = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const boxType = String.fromCharCode(
+    headerBytes[4] || 0,
+    headerBytes[5] || 0,
+    headerBytes[6] || 0,
+    headerBytes[7] || 0,
+  );
+  if (boxType !== 'ftyp') {
+    throw new Error('Downloaded file is missing the MP4 "ftyp" header and may be corrupted or an HTML error page.');
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename.toLowerCase().endsWith('.mp4') ? filename : `${filename}.mp4`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 10000);
+}
+
 export async function runLocalRender(options: RunRenderOptions): Promise<RenderJobStatus> {
   const { project, mode, totalDurationSec, signal, onProgress } = options;
   const durationSec = Math.max(

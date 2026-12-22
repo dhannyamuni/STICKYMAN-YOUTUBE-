@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, Film, RefreshCw, Trash2 } from 'lucide-react';
 import type { OutputRecord } from '../shared/types.ts';
+import { downloadVerifiedMp4 } from '../utils/exportClient.ts';
 
 interface RendersViewProps {
   outputs: OutputRecord[];
@@ -25,7 +26,23 @@ export function RendersView({
   const [activeFilename, setActiveFilename] = useState<string | null>(
     outputs[0]?.filename || null,
   );
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const selected = outputs.find((o) => o.filename === activeFilename) || outputs[0] || null;
+
+  const handleDownloadMp4 = async (item: OutputRecord) => {
+    setDownloadError(null);
+    setDownloadingName(item.filename);
+    try {
+      await downloadVerifiedMp4(item.videoUrl, item.filename);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error ? err.message : 'Failed to verify and download MP4.',
+      );
+    } finally {
+      setDownloadingName(null);
+    }
+  };
 
   return (
     <div className="flex-1 overflow-y-auto studio-scroll p-6 lg:p-8 max-w-[1280px] w-full mx-auto space-y-6">
@@ -87,14 +104,15 @@ export function RendersView({
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <a
-                      href={selected.videoUrl}
-                      download={selected.filename}
-                      className="px-3 py-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#0E1013] bg-[#E5A00D] hover:bg-[#F2B632] rounded-md whitespace-nowrap"
+                    <button
+                      type="button"
+                      disabled={downloadingName === selected.filename}
+                      onClick={() => handleDownloadMp4(selected)}
+                      className="px-3 py-1.5 flex items-center gap-1.5 text-xs font-semibold text-[#0E1013] bg-[#E5A00D] hover:bg-[#F2B632] disabled:opacity-60 rounded-md whitespace-nowrap cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      MP4
-                    </a>
+                      {downloadingName === selected.filename ? 'Verifying...' : 'MP4'}
+                    </button>
                     {selected.srtUrl && (
                       <a
                         href={selected.srtUrl}
@@ -115,6 +133,9 @@ export function RendersView({
                     )}
                   </div>
                 </div>
+                {downloadError && (
+                  <p className="px-4 pb-3 text-xs text-[#EF4444]">{downloadError}</p>
+                )}
               </>
             )}
           </div>

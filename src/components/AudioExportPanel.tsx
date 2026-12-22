@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import {
   Clapperboard,
   Download,
@@ -28,6 +28,7 @@ import {
   SPEECH_RATES,
   VOICE_LOCALE_FILTERS,
 } from '../shared/presets.ts';
+import { downloadVerifiedMp4 } from '../utils/exportClient.ts';
 
 interface VoiceOption {
   id: string;
@@ -105,6 +106,8 @@ export function AudioExportPanel({
   const bgmInputRef = useRef<HTMLInputElement>(null);
   const sfxInputRef = useRef<HTMLInputElement>(null);
   const bgInputRef = useRef<HTMLInputElement>(null);
+  const [downloadingMp4, setDownloadingMp4] = useState(false);
+  const [downloadMp4Error, setDownloadMp4Error] = useState<string | null>(null);
 
   const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
   const isAiVideo = project.renderMode === 'ai-video';
@@ -685,21 +688,40 @@ export function AudioExportPanel({
               )}
 
               {renderJob.phase === 'done' && renderJob.outputUrl && (
-                <div className="flex items-center gap-2 pt-1">
-                  <a
-                    href={renderJob.outputUrl}
-                    download={renderJob.outputFilename}
-                    className="flex-1 py-1.5 text-center text-xs font-semibold text-[#0E1013] bg-[#22C55E] hover:bg-[#16A34A] rounded transition-colors"
-                  >
-                    Download MP4
-                  </a>
-                  <button
-                    type="button"
-                    onClick={onOpenRenders}
-                    className="px-2.5 py-1.5 text-xs font-medium text-[#ECEFF4] bg-[#1C2027] rounded hover:bg-[#262B34] cursor-pointer whitespace-nowrap"
-                  >
-                    View Library
-                  </button>
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={downloadingMp4}
+                      onClick={async () => {
+                        if (!renderJob.outputUrl || !renderJob.outputFilename) return;
+                        setDownloadMp4Error(null);
+                        setDownloadingMp4(true);
+                        try {
+                          await downloadVerifiedMp4(renderJob.outputUrl, renderJob.outputFilename);
+                        } catch (err) {
+                          setDownloadMp4Error(
+                            err instanceof Error ? err.message : 'Failed to verify and download MP4.',
+                          );
+                        } finally {
+                          setDownloadingMp4(false);
+                        }
+                      }}
+                      className="flex-1 py-1.5 text-center text-xs font-semibold text-[#0E1013] bg-[#22C55E] hover:bg-[#16A34A] disabled:opacity-60 rounded transition-colors cursor-pointer"
+                    >
+                      {downloadingMp4 ? 'Verifying MP4...' : 'Download MP4'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenRenders}
+                      className="px-2.5 py-1.5 text-xs font-medium text-[#ECEFF4] bg-[#1C2027] rounded hover:bg-[#262B34] cursor-pointer whitespace-nowrap"
+                    >
+                      View Library
+                    </button>
+                  </div>
+                  {downloadMp4Error && (
+                    <p className="text-[11px] text-[#EF4444] leading-snug">{downloadMp4Error}</p>
+                  )}
                 </div>
               )}
 

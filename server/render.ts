@@ -134,8 +134,29 @@ interface FfprobeStream {
 }
 
 interface FfprobeResult {
-  format?: { duration?: string; size?: string };
+  format?: { format_name?: string; duration?: string; size?: string };
   streams?: FfprobeStream[];
+}
+
+function hasValidFtypBox(filePath: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, header, 0, 12, 0);
+    if (bytesRead < 12) return false;
+    return header.subarray(4, 8).toString('ascii') === 'ftyp';
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 async function validateYoutubeMp4(
@@ -161,6 +182,15 @@ async function validateYoutubeMp4(
   const video = streams.find((s) => s.codec_type === 'video');
   const audio = streams.find((s) => s.codec_type === 'audio');
   const errors: string[] = [];
+
+  if (!hasValidFtypBox(filePath)) {
+    errors.push('Missing MP4 ftyp header box in first 12 bytes.');
+  }
+
+  const formatName = String(parsed.format?.format_name || '');
+  if (!formatName.toLowerCase().includes('mp4')) {
+    errors.push(`Container format_name must include "mp4", got "${formatName || 'missing'}".`);
+  }
 
   if (!video) {
     errors.push('Missing video stream.');
@@ -196,6 +226,10 @@ async function validateYoutubeMp4(
     if (Number(audio.channels) !== 2) {
       errors.push(`Audio channels must be 2 (stereo), got "${audio.channels ?? 'missing'}".`);
     }
+    const audioFrames = Number(audio.nb_frames || 0);
+    if (!Number.isFinite(audioFrames) || audioFrames <= 0) {
+      errors.push(`Audio nb_frames must be > 0, got "${audio.nb_frames ?? 'missing'}".`);
+    }
   }
 
   const durationSec = Number(parsed.format?.duration);
@@ -218,6 +252,21 @@ async function validateYoutubeMp4(
 
   if (errors.length > 0) {
     throw new Error(`YouTube MP4 validation gate failed: ${errors.join(' ')}`);
+  }
+
+  // Fast decode check on the first 5 seconds to catch bitstream/container corruption
+  try {
+    const { stderr: decodeStderr } = await execFileAsync(
+      'ffmpeg',
+      ['-v', 'error', '-i', filePath, '-t', '5', '-f', 'null', '-'],
+      { timeout: 20000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+    );
+    if (decodeStderr.trim()) {
+      throw new Error(`Decode errors detected: ${decodeStderr.trim().slice(0, 300)}`);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`YouTube MP4 decode check failed: ${msg}`);
   }
 
   let parsedFps = expected.fps;
