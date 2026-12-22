@@ -130,6 +130,7 @@ interface FfprobeStream {
   r_frame_rate?: string;
   sample_rate?: string | number;
   channels?: number;
+  duration?: string;
 }
 
 interface FfprobeResult {
@@ -189,11 +190,30 @@ async function validateYoutubeMp4(
     if (audio.codec_name !== 'aac') {
       errors.push(`Audio codec must be aac, got "${audio.codec_name || 'unknown'}".`);
     }
+    if (String(audio.sample_rate) !== '48000') {
+      errors.push(`Audio sample_rate must be 48000, got "${audio.sample_rate ?? 'missing'}".`);
+    }
+    if (Number(audio.channels) !== 2) {
+      errors.push(`Audio channels must be 2 (stereo), got "${audio.channels ?? 'missing'}".`);
+    }
   }
 
   const durationSec = Number(parsed.format?.duration);
   if (!Number.isFinite(durationSec) || durationSec <= 0) {
     errors.push(`Format duration must be finite and > 0, got "${parsed.format?.duration ?? 'missing'}".`);
+  }
+
+  if (video && audio && Number.isFinite(durationSec) && durationSec > 0) {
+    const rawVideoDur = Number(video.duration);
+    const rawAudioDur = Number(audio.duration);
+    const videoDuration = Number.isFinite(rawVideoDur) && rawVideoDur > 0 ? rawVideoDur : durationSec;
+    const audioDuration = Number.isFinite(rawAudioDur) && rawAudioDur > 0 ? rawAudioDur : durationSec;
+    const avDelta = Math.abs(videoDuration - audioDuration);
+    if (avDelta >= 0.5) {
+      errors.push(
+        `Video/audio duration mismatch: video=${videoDuration.toFixed(3)}s vs audio=${audioDuration.toFixed(3)}s (Δ${avDelta.toFixed(3)}s >= 0.5s).`,
+      );
+    }
   }
 
   if (errors.length > 0) {
@@ -346,6 +366,23 @@ export function cancelRenderSession(jobId: string): void {
 export function getRenderStatus(jobId: string): RenderJobStatus | null {
   const session = sessions.get(jobId);
   return session ? toPublicStatus(session) : null;
+}
+
+let cachedCfrFlag: '-fps_mode' | '-vsync' | null = null;
+
+async function getFfmpegCfrFlag(): Promise<'-fps_mode' | '-vsync'> {
+  if (cachedCfrFlag) return cachedCfrFlag;
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      'ffmpeg',
+      ['-hide_banner', '-h', 'full'],
+      { timeout: 5000, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+    );
+    cachedCfrFlag = /(?:^|\n)-fps_mode\b/.test(`${stdout}\n${stderr}`) ? '-fps_mode' : '-vsync';
+  } catch {
+    cachedCfrFlag = '-vsync';
+  }
+  return cachedCfrFlag;
 }
 
 function runFfmpeg(args: string[], timeoutMs = FFMPEG_TIMEOUT_MS): Promise<void> {
@@ -548,8 +585,8 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     // Ensure at least a silent 48kHz stereo audio bed exists so MP4 always carries clean AAC track
     const hasAnyAudio = voiceMixLabels.length > 0 || sfxMixLabels.length > 0 || bgmInputIdx !== null;
     const durStr = session.targetDurationSec.toFixed(2);
-    // Guarantee even output dimensions (required for H.264 yuv420p on YouTube)
-    const evenScaleFilter = 'scale=trunc(iw/2)*2:trunc(ih/2)*2';
+    // Guarantee even output dimensions, TV color range, and SAR 1:1 (required for YouTube H.264)
+    const evenScaleFilter = 'scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv,setsar=1';
 
     if (!hasAnyAudio) {
       args.push('-f', 'lavfi', '-t', durStr, '-i', 'anullsrc=r=48000:cl=stereo');
@@ -591,11 +628,11 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
 
       if (finalLayers.length === 1) {
         filterParts.push(
-          `${finalLayers[0]}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
+          `${finalLayers[0]}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
         );
       } else {
         filterParts.push(
-          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
+          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
         );
       }
 
@@ -605,6 +642,8 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
     }
 
     const crf = session.exportQuality === 'draft' ? '26' : session.exportQuality === 'high' ? '16' : '21';
+    const gopSize = String(session.fps * 2);
+    const cfrFlag = await getFfmpegCfrFlag();
     args.push(
       '-t',
       durStr,
@@ -618,15 +657,27 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       session.exportQuality === 'high' ? 'medium' : 'fast',
       '-crf',
       crf,
+      '-maxrate',
+      '12M',
+      '-bufsize',
+      '24M',
+      '-g',
+      gopSize,
+      '-keyint_min',
+      gopSize,
+      '-sc_threshold',
+      '0',
       '-pix_fmt',
       'yuv420p',
+      '-color_range',
+      'tv',
       '-colorspace',
       'bt709',
       '-color_primaries',
       'bt709',
       '-color_trc',
       'bt709',
-      '-vsync',
+      cfrFlag,
       'cfr',
       '-r',
       String(session.fps),
