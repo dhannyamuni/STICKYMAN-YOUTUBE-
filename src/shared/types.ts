@@ -68,7 +68,7 @@ export type VideoProviderId = 'mock' | 'veo' | 'fal' | 'replicate' | 'kling';
 
 export type ExportQuality = 'draft' | 'standard' | 'high';
 
-export type LlmProvider = 'ollama';
+export type LlmProvider = 'ollama' | 'gemini' | 'auto';
 
 export interface SceneCharacter {
   id: string;

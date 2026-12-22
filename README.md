@@ -1,76 +1,112 @@
 # Stickman Video Director
 
-A 100% self-hosted, localhost web studio inspired by `doorlessai/stickman-video-director` that turns any script or topic into a finished 1080p MP4 stickman, whiteboard, or retro CRT explainer video—with **$0 mandatory image or video API costs**.
+A self-hosted web studio that turns any script or topic into a finished 1080p MP4 stickman, whiteboard, retro CRT, or coastal anime-stickman explainer video—with free local rendering, Microsoft Edge neural voiceover, rigged Village Cast SVG characters, and optional cloud AI integrations.
 
-## What You Get
+## Key Features
 
-- **3 Pure-Code Procedural Canvas Styles**:
+- **Procedural Canvas & Coastal Anime-Stickman Modes**:
   1. **Whiteboard Animation** — stroke-by-stroke hand-drawn black ink on textured paper with an animated marker nib.
-  2. **Classic Stickman B&W** — high-contrast white articulated rig on obsidian canvas with smooth limb interpolation, blinking eyes, and 3-state mouth sync (`closed` / `half` / `open`).
-  3. **Retro CRT / Minimal Line Art** — phosphor charcoal stage with subtle scanlines, radial glass vignette, film grain, and animated stickman layers.
-- **Local Storyboard Generation**: Uses **Ollama local models only** (100% local, zero cloud LLM calls).
-- **Free Voiceover & Word-Level Timestamps**: Uses local `edge-tts` with selectable neural voices and speaking speeds to generate synced MP3 narration and downloadable `.srt` / `.vtt` subtitle files.
-- **Deterministic 1080p MP4 Rendering**: Captures frames directly from the exact browser HTML5 Canvas preview engine (`1920x1080` for `16:9` or `1080x1920` for `9:16`) and encodes them locally with **FFmpeg**, mixing auto-ducked background music from `/assets/bgm` and SFX cues from `/assets/sfx` into `/outputs`.
-- **Local Setup Doctor**: Run `npm run doctor` to verify Node.js, Python, `edge-tts`, `ffmpeg`, and Ollama with exact install commands for anything missing.
+  2. **Classic Stickman B&W** — high-contrast articulated rig with smooth limb interpolation, blinking eyes, and lip-sync mouth states.
+  3. **Retro CRT / Minimal Line Art** — phosphor charcoal stage with scanlines, radial vignette, film grain, and animated stickman layers.
+  4. **Cinematic Anime-Stickman (AI Video)** — pairs 6 clean `1920×1080` painted Mediterranean coastal backgrounds (`/assets/backgrounds/`) with deterministic SVG rigs and optional AI video providers (`mock`, `veo`, `fal`, `replicate`, `kling`).
+- **Dual LLM Storyboard Router**:
+  - Routes storyboard, script, and visual-prompt tasks across **Ollama** (local `http://127.0.0.1:11434` or Ollama Cloud via `OLLAMA_API_KEY`) and **Google Gemini API** (via `GEMINI_API_KEY` using `@google/genai`), with automatic fallback to a deterministic offline rule-based parser.
+  - Default local Ollama model: `qwen2.5:3b-instruct` (lightweight and fast for structured JSON on CPU).
+- **Character Library & Rigged Village Cast**:
+  - 10 built-in coastal Village Cast inline SVG rigs (`src/characters/cast/`) backed by `data/characters.json` and `/api/characters` CRUD/reference-image endpoints (plus reference sheets in `public/assets/aistudio/`).
+  - Locked baseline alignment (`y=320` rig viewBox), deterministic motion across timestamps, `flipX` facing support, and 4 lip-sync mouth states (`closed`, `smile`, `talk_o`, `talk_wide`).
+- **Fountain Square Comedy Roundtable**:
+  - Built-in real-time multi-character animated comedy roundtable (`Roundtable` tab) staged in Fountain Square with 6 Village Cast rigs, timed dialogue beats, and live lip-sync/reaction states.
+- **Free Voiceover & Tamil/HarfBuzz Captions**:
+  - Uses Node.js `node-edge-tts` as the primary Microsoft Edge TTS engine (with word-level timestamps and `.srt`/`.vtt` export), plus optional Python `scripts/edge_tts_helper.py` fallback.
+  - Supports **HarfBuzz/Pango Tamil caption shaping** via both browser Canvas PNG overlays (`overlayPngs`) and server-side `scripts/render-harfbuzz-overlay.py` (`libcairo`, `libpango-1.0`, `libpangocairo-1.0`, `libgobject-2.0`, and `Noto Sans Tamil`), with **Dark Pill**, **Gradient Scrim**, and **Ink Outline** backdrop styles.
+- **Atomic 1080p MP4 Rendering**:
+  - Writes to `.part.mp4` and renames to `.mp4` only on FFmpeg success so interrupted renders never corrupt `/outputs`.
+  - Mixes optional background music (`/assets/bgm/`) with sidechain auto-ducking and SFX cues (`/assets/sfx/`).
+- **Built-in Diagnostics & QA**:
+  - `bun run doctor` verifies Node.js, `edge-tts`, Python (optional), FFmpeg, and Ollama connectivity.
+  - `bun run qa:check` validates backgrounds, EN/TA TTS, captions & UTF-8 Tamil shaping, all 10 SVG rigs, determinism, lip-sync, runtime fetch safety, and an end-to-end 1080p FFmpeg smoke render.
 
 ## Prerequisites
 
-Install these free tools on your local machine:
+- **Bun** 1.2+ (recommended; lockfile is `bun.lock`) — or **Node.js** 18+ with `npm`
+- **FFmpeg** & **ffprobe** (available on your `PATH`)
+- **Ollama** (optional, for local AI storyboarding; pull `qwen2.5:3b-instruct`)
+- **Python 3.9+** (optional, only needed for `scripts/edge_tts_helper.py` fallback or server-side `scripts/render-harfbuzz-overlay.py` — see [`requirements.txt`](./requirements.txt))
 
-- **Node.js** 18+
-- **Python** 3.9+
-- **edge-tts** (`pip install edge-tts`)
-- **FFmpeg** (available on your `PATH`)
-- **Ollama** (optional, required for automatic local AI storyboarding; you can always split scripts manually without it)
+## Quick Setup
 
-## Step-by-Step Localhost Setup
-
-1. **Install JavaScript dependencies**:
+1. **Install dependencies** (uses `bun.lock`):
    ```bash
-   npm install
+   bun install
    ```
+   *(If you prefer npm, `npm install` also works.)*
 
-2. **Create your local environment file**:
+2. **Configure environment variables**:
    ```bash
    cp .env.example .env.local
    ```
-   Defaults use local Ollama only (`OLLAMA_BASE_URL=http://127.0.0.1:11434`, `OLLAMA_MODEL=llama3.1`) with **no cloud LLM providers**.
+   Key variables in `.env.example`:
+   - `PORT` — Express/Vite server port (default `3000`).
+   - `APP_URL` — App runtime URL (default `http://localhost:3000`).
+   - `OLLAMA_BASE_URL` — Local Ollama endpoint (default `http://127.0.0.1:11434`).
+   - `OLLAMA_MODEL` — Default local model (default `qwen2.5:3b-instruct`).
+   - `OLLAMA_API_KEY` — Optional key for Ollama Cloud (`https://ollama.com/api`).
+   - `GEMINI_API_KEY` — Optional Google Gemini API key for dual LLM routing and Veo video generation.
+   - `EDGE_TTS_VOICE` — Optional default Edge TTS neural voice (default `en-US-AndrewNeural`).
+   - `VIDEO_PROVIDER` — AI video mode backend: `mock` (default, $0 local Ken Burns) | `veo` | `fal` | `replicate` | `kling`.
+   - `FAL_KEY`, `FAL_VIDEO_MODEL` — Optional fal.ai credentials and model ID.
+   - `REPLICATE_API_TOKEN`, `REPLICATE_VIDEO_MODEL` — Optional Replicate credentials and model ID.
+   - `KLING_API_KEY`, `KLING_API_BASE` — Optional Kling credentials and API base URL.
 
-3. **Run the environment check**:
+3. **Run the environment doctor**:
    ```bash
-   npm run doctor
+   bun run doctor
    ```
-   Follow any install commands shown if `edge-tts`, `ffmpeg`, Python, or Ollama are missing.
 
-4. **Pull a local Ollama model (optional, for AI storyboarding)**:
+4. **Optional: pull the default local Ollama model**:
    ```bash
-   ollama pull llama3.1
+   ollama pull qwen2.5:3b-instruct
    ```
 
-5. **Drop in your own audio (optional)**:
-   - Background music (`.mp3`, `.wav`, `.ogg`, `.m4a`) -> `/assets/bgm/`
-   - Sound effects (`.mp3`, `.wav`, `.ogg`, `.m4a`) -> `/assets/sfx/`
-
-6. **Start the studio**:
+5. **Optional: install Python fallback & HarfBuzz/Tamil system libraries**:
    ```bash
-   npm run dev
+   python3 -m pip install -r requirements.txt
+   ```
+   See comments in [`requirements.txt`](./requirements.txt) for Cairo/Pango/GLib and `Noto Sans Tamil` installation commands on Linux, macOS, and Windows.
+
+6. **Optional: add custom audio or background assets**:
+   - Background music (`.mp3`, `.wav`, `.ogg`, `.m4a`, `.aac`) → `/assets/bgm/`
+   - Sound effects → `/assets/sfx/`
+   - Coastal backgrounds (`.png`, `.jpg`, `.jpeg`, `.webp`) → `/assets/backgrounds/`
+
+7. **Start the studio**:
+   ```bash
+   bun run dev
    ```
    Open [http://localhost:3000](http://localhost:3000).
 
-## Quick Workflow
+## Directory Highlights
 
-1. Paste a script or enter a topic in the **Left Panel**, pick `16:9` or `9:16`, target duration (`30s` / `60s` / `180s`), and visual style.
-2. Click **Generate Storyboard** (Ollama local) or **Split Script Manually** to build timed scenes.
-3. Click any scene block on the **Timeline** to tweak narration, stickman pose/expression, prop, camera motion, and SFX cue. Use **Preview Scene** to loop a single 5–10s block.
-4. In the **Right Panel**, choose an `edge-tts` voice and speed and click **Generate Voiceover**. Download `.srt` / `.vtt` anytime.
-5. Select a BGM track with **Auto-ducking** enabled, then click **Render 20s Preview** or **Render Full 1080p MP4**. Finished videos save to `/outputs` and appear in the **Renders** tab.
+- `server.ts` & `server/` — Express API server, LLM router (`server/llm/`), Edge TTS (`server/tts.ts`), Character Library (`server/characters.ts`), video provider assembly (`server/videoProviders.ts`), and FFmpeg rendering (`server/render.ts`).
+- `scripts/` — `doctor.ts`, `qa-check.mjs`, `edge_tts_helper.py`, and `render-harfbuzz-overlay.py`.
+- `data/characters.json` — Persistent Village Cast & custom character definitions served at `/api/characters`.
+- `public/assets/aistudio/` — Bundled character sheet and storyboard reference images referenced by `data/characters.json` and `src/shared/village.ts`:
+  - `Gemini_Generated_Image_1268a5cb515425c9_79b034ec.png` (character reference sheet)
+  - `Gemini_Generated_Image_0fdc079dd8c2f029_7e9ee7ef.png` (storyboard reference frame)
+- `src/characters/` — 10 deterministic inline SVG Village Cast rigs.
+- `src/engine/` — Procedural Canvas renderer, poses, props, and Web Audio preview.
+- `src/lib/llm/` — Shared LLM presets, JSON schemas, offline parser, and token/cost estimator.
 
 ## Scripts
 
-- `npm run dev` — Start the Vite + Express studio server on `http://localhost:3000`
-- `npm run doctor` — Check Node.js, Python, `edge-tts`, `ffmpeg`, and Ollama status
-- `npm run build` — Build the production frontend bundle
-- `npm run lint` — Type-check TypeScript files
+- `bun run dev` — Start the Vite + Express studio server on `http://localhost:3000`
+- `bun run start` — Run the studio server (`tsx server.ts`)
+- `bun run build` — Build the production frontend bundle (`vite build`)
+- `bun run lint` — Type-check client, server, and scripts (`tsc --noEmit`)
+- `bun run doctor` — Check Node.js, Edge TTS, Python (optional), FFmpeg, and Ollama status
+- `bun run qa:check` — Run the automated end-to-end QA suite and write `/outputs/qa-check-test.mp4`
+- `bun run clean` — Remove `dist`, `server.js`, and `tmp-renders`
 
 ## License
 

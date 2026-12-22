@@ -8,6 +8,7 @@ Usage:
 """
 
 import ctypes
+import ctypes.util
 import json
 import math
 import sys
@@ -15,10 +16,52 @@ import sys
 CAIRO_FORMAT_ARGB32 = 0
 PANGO_ALIGN_CENTER = 1
 
-cairo = ctypes.CDLL('/usr/lib/x86_64-linux-gnu/libcairo.so.2')
-pango = ctypes.CDLL('/usr/lib/x86_64-linux-gnu/libpango-1.0.so.0')
-pangocairo = ctypes.CDLL('/usr/lib/x86_64-linux-gnu/libpangocairo-1.0.so.0')
-gobject = ctypes.CDLL('/usr/lib/x86_64-linux-gnu/libgobject-2.0.so.0')
+
+def _load_shared_lib(name: str, fallbacks: list[str]):
+    candidates: list[str] = []
+    found = ctypes.util.find_library(name)
+    if found:
+        candidates.append(found)
+    candidates.extend(fallbacks)
+    last_err: Exception | None = None
+    for candidate in candidates:
+        try:
+            return ctypes.CDLL(candidate)
+        except OSError as exc:
+            last_err = exc
+    raise RuntimeError(
+        f"Unable to load shared library '{name}'. Install Cairo/Pango/GLib system libraries (see requirements.txt). Last error: {last_err}"
+    )
+
+
+cairo = _load_shared_lib('cairo', [
+    'libcairo.so.2',
+    '/usr/lib/x86_64-linux-gnu/libcairo.so.2',
+    '/usr/lib/aarch64-linux-gnu/libcairo.so.2',
+    '/opt/homebrew/lib/libcairo.2.dylib',
+    '/usr/local/lib/libcairo.2.dylib',
+])
+pango = _load_shared_lib('pango-1.0', [
+    'libpango-1.0.so.0',
+    '/usr/lib/x86_64-linux-gnu/libpango-1.0.so.0',
+    '/usr/lib/aarch64-linux-gnu/libpango-1.0.so.0',
+    '/opt/homebrew/lib/libpango-1.0.0.dylib',
+    '/usr/local/lib/libpango-1.0.0.dylib',
+])
+pangocairo = _load_shared_lib('pangocairo-1.0', [
+    'libpangocairo-1.0.so.0',
+    '/usr/lib/x86_64-linux-gnu/libpangocairo-1.0.so.0',
+    '/usr/lib/aarch64-linux-gnu/libpangocairo-1.0.so.0',
+    '/opt/homebrew/lib/libpangocairo-1.0.0.dylib',
+    '/usr/local/lib/libpangocairo-1.0.0.dylib',
+])
+gobject = _load_shared_lib('gobject-2.0', [
+    'libgobject-2.0.so.0',
+    '/usr/lib/x86_64-linux-gnu/libgobject-2.0.so.0',
+    '/usr/lib/aarch64-linux-gnu/libgobject-2.0.so.0',
+    '/opt/homebrew/lib/libgobject-2.0.0.dylib',
+    '/usr/local/lib/libgobject-2.0.0.dylib',
+])
 
 # Cairo signatures
 cairo.cairo_image_surface_create.restype = ctypes.c_void_p

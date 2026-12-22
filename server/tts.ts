@@ -234,13 +234,18 @@ const SAMPLE_TEXT_BY_LANG: Record<string, string> = {
   nl: 'Hallo! Zo klinkt de stem voor jouw uitlegvideo.',
 };
 
+function getDefaultEdgeVoice(): string {
+  const configured = (process.env.EDGE_TTS_VOICE || '').trim();
+  return VALID_VOICE_RE.test(configured) ? configured : 'en-US-AndrewNeural';
+}
+
 export async function synthesizeVoicePreview(params: {
   voice: string;
   rate: string;
   pitch?: string;
   text?: string;
 }): Promise<{ audioDataUrl: string; voice: string; pitch: string; rate: string }> {
-  const safeVoice = VALID_VOICE_RE.test(params.voice) ? params.voice : 'en-US-AndrewNeural';
+  const safeVoice = VALID_VOICE_RE.test(params.voice) ? params.voice : getDefaultEdgeVoice();
   const safeRate = VALID_RATE_RE.test(params.rate) ? params.rate : '+0%';
   const safePitch = normalizePitch(params.pitch);
   const langPrefix = safeVoice.slice(0, 2).toLowerCase();
@@ -274,7 +279,7 @@ export async function synthesizeScenesWithEdgeTts(params: {
   results: Array<{ sceneId: string; audioUrl: string; audioFilename: string; durationSec: number; wordTimings: WordTiming[] }>;
 }> {
   fs.mkdirSync(TEMP_TTS_DIR, { recursive: true });
-  const defaultVoice = VALID_VOICE_RE.test(params.voice) ? params.voice : 'en-US-AndrewNeural';
+  const defaultVoice = VALID_VOICE_RE.test(params.voice) ? params.voice : getDefaultEdgeVoice();
   const safeRate = VALID_RATE_RE.test(params.rate) ? params.rate : '+0%';
   const safePitch = normalizePitch(params.pitch);
 

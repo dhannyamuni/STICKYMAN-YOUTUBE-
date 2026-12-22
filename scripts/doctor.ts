@@ -26,16 +26,20 @@ async function main() {
     console.log('');
   }
 
-  console.log(`Storyboard LLM Provider: ${report.llmProvider} (default: ollama, zero cloud fallback)`);
-  if (report.llmProvider === 'ollama') {
-    console.log(`Ollama Endpoint:         ${report.ollamaBaseUrl} (model: ${report.ollamaModel})`);
-  }
+  console.log(
+    `Storyboard LLM Provider: ${report.llmProvider} (${
+      report.llmProvider === 'auto'
+        ? 'dual routing: Gemini API + Ollama fallback'
+        : 'local Ollama / offline parser'
+    })`,
+  );
+  console.log(`Ollama Endpoint:         ${report.ollamaBaseUrl} (model: ${report.ollamaModel})`);
 
   if (report.allRequiredReady) {
-    console.log('\nAll required rendering tools are installed. Run `npm run dev` to launch the studio.\n');
+    console.log('\nAll required rendering tools are installed. Run `bun run dev` (or `npm run dev`) to launch the studio.\n');
     process.exit(0);
   } else {
-    console.log('\nOne or more required tools are missing. Install them above and re-run `npm run doctor`.\n');
+    console.log('\nOne or more required tools are missing. Install them above and re-run `bun run doctor` (or `npm run doctor`).\n');
     process.exit(1);
   }
 }
