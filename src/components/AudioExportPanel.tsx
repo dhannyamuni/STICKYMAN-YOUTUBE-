@@ -29,6 +29,7 @@ import {
   VOICE_LOCALE_FILTERS,
 } from '../shared/presets.ts';
 import { downloadVerifiedMp4 } from '../utils/exportClient.ts';
+import { showErrorToast } from './ErrorToast.tsx';
 
 interface VoiceOption {
   id: string;
@@ -700,9 +701,10 @@ export function AudioExportPanel({
                         try {
                           await downloadVerifiedMp4(renderJob.outputUrl, renderJob.outputFilename);
                         } catch (err) {
-                          setDownloadMp4Error(
-                            err instanceof Error ? err.message : 'Failed to verify and download MP4.',
-                          );
+                          const msg =
+                            err instanceof Error ? err.message : 'Failed to verify and download MP4.';
+                          setDownloadMp4Error(msg);
+                          showErrorToast(msg);
                         } finally {
                           setDownloadingMp4(false);
                         }

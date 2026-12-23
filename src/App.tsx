@@ -43,6 +43,7 @@ import { RendersView } from './components/RendersView.tsx';
 import { SetupView } from './components/SetupView.tsx';
 import { CharacterLibraryDrawer } from './components/CharacterLibraryDrawer.tsx';
 import { ModelOptimizerDrawer } from './components/ModelOptimizerDrawer.tsx';
+import { ErrorToast } from './components/ErrorToast.tsx';
 import {
   buildStoryboardCacheKey,
   clearStoryboardCache,
@@ -1816,6 +1817,7 @@ export default function App() {
         onDeleteCharacter={handleDeleteCharacter}
         onUploadReference={handleUploadCharacterRef}
       />
+      <ErrorToast />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Download, Film, RefreshCw, Trash2 } from 'lucide-react';
 import type { OutputRecord } from '../shared/types.ts';
 import { downloadVerifiedMp4 } from '../utils/exportClient.ts';
+import { showErrorToast } from './ErrorToast.tsx';
 
 interface RendersViewProps {
   outputs: OutputRecord[];
@@ -36,9 +37,9 @@ export function RendersView({
     try {
       await downloadVerifiedMp4(item.videoUrl, item.filename);
     } catch (err) {
-      setDownloadError(
-        err instanceof Error ? err.message : 'Failed to verify and download MP4.',
-      );
+      const msg = err instanceof Error ? err.message : 'Failed to verify and download MP4.';
+      setDownloadError(msg);
+      showErrorToast(msg);
     } finally {
       setDownloadingName(null);
     }

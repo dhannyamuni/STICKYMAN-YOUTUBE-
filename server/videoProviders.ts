@@ -20,6 +20,7 @@ import {
   TEMP_RENDER_DIR,
   TEMP_TTS_DIR,
 } from './paths.ts';
+import { getFfmpegCfrFlag, validateYoutubeMp4 } from './render.ts';
 
 export interface VideoProviderInfo {
   provider: VideoProviderId;
@@ -678,7 +679,7 @@ export async function assembleAiVideoProject(params: {
         args.push('-i', voicePath);
         const lbl = `av${nextInputIdx}`;
         filterParts.push(
-          `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+          `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
         );
         voiceMixLabels.push(`[${lbl}]`);
         nextInputIdx++;
@@ -692,7 +693,7 @@ export async function assembleAiVideoProject(params: {
           args.push('-i', sfxFile);
           const lbl = `as${nextInputIdx}`;
           filterParts.push(
-            `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.55,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+            `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=0.55,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
           );
           sfxMixLabels.push(`[${lbl}]`);
           nextInputIdx++;
@@ -703,7 +704,7 @@ export async function assembleAiVideoProject(params: {
           args.push('-f', 'lavfi', '-i', lavfi);
           const lbl = `as${nextInputIdx}`;
           filterParts.push(
-            `[${nextInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
+            `[${nextInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,adelay=${sceneCursorMs}|${sceneCursorMs}[${lbl}]`,
           );
           sfxMixLabels.push(`[${lbl}]`);
           nextInputIdx++;
@@ -721,11 +722,16 @@ export async function assembleAiVideoProject(params: {
     }
   }
 
+  const finalVideoFilterLabel = '[vfinal]';
+  filterParts.push(
+    `${finalVideoLabel}scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv,setsar=1,format=yuv420p${finalVideoFilterLabel}`,
+  );
+
   const hasAnyAudio = voiceMixLabels.length > 0 || sfxMixLabels.length > 0 || bgmInputIdx !== null;
   if (!hasAnyAudio) {
-    args.push('-f', 'lavfi', '-t', durStr, '-i', 'anullsrc=r=44100:cl=stereo');
+    args.push('-f', 'lavfi', '-t', durStr, '-i', 'anullsrc=r=48000:cl=stereo');
     args.push('-filter_complex', filterParts.join(';'));
-    args.push('-map', finalVideoLabel, '-map', `${nextInputIdx}:a:0`);
+    args.push('-map', finalVideoFilterLabel, '-map', `${nextInputIdx}:a:0`);
   } else {
     let voiceBusLabel: string | null = null;
     if (voiceMixLabels.length === 1) {
@@ -741,7 +747,7 @@ export async function assembleAiVideoProject(params: {
     if (bgmInputIdx !== null) {
       const vol = Math.max(0, Math.min(1, Number(params.bgmVolume ?? 0.22))).toFixed(2);
       filterParts.push(
-        `[${bgmInputIdx}:a]aresample=44100,aformat=channel_layouts=stereo,atrim=0:${durStr},asetpts=PTS-STARTPTS,volume=${vol}[bgmraw]`,
+        `[${bgmInputIdx}:a]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:${durStr},asetpts=PTS-STARTPTS,volume=${vol}[bgmraw]`,
       );
       if (voiceBusLabel && params.autoDucking) {
         filterParts.push(`${voiceBusLabel}asplit=2[vmain][vsc]`);
@@ -759,31 +765,62 @@ export async function assembleAiVideoProject(params: {
     finalLayers.push(...sfxMixLabels);
 
     if (finalLayers.length === 1) {
-      filterParts.push(`${finalLayers[0]}apad=whole_dur=${durStr}[aout]`);
+      filterParts.push(`${finalLayers[0]}alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr}[aout]`);
     } else {
       filterParts.push(
-        `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,apad=whole_dur=${durStr},atrim=0:${durStr}[aout]`,
+        `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr}[aout]`,
       );
     }
     args.push('-filter_complex', filterParts.join(';'));
-    args.push('-map', finalVideoLabel, '-map', '[aout]');
+    args.push('-map', finalVideoFilterLabel, '-map', '[aout]');
   }
 
+  const cfrFlag = await getFfmpegCfrFlag();
   args.push(
     '-t',
     durStr,
     '-c:v',
     'libx264',
+    '-profile:v',
+    'high',
+    '-level',
+    '4.1',
     '-preset',
     'fast',
     '-crf',
     '20',
+    '-maxrate',
+    '12M',
+    '-bufsize',
+    '24M',
+    '-g',
+    '60',
+    '-keyint_min',
+    '60',
+    '-sc_threshold',
+    '0',
     '-pix_fmt',
     'yuv420p',
+    '-color_range',
+    'tv',
+    '-colorspace',
+    'bt709',
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709',
+    cfrFlag,
+    'cfr',
+    '-r',
+    '30',
     '-c:a',
     'aac',
     '-b:a',
-    '160k',
+    '192k',
+    '-ar',
+    '48000',
+    '-ac',
+    '2',
     '-movflags',
     '+faststart',
     partMp4Path,
@@ -791,6 +828,12 @@ export async function assembleAiVideoProject(params: {
 
   try {
     await runFfmpeg(args);
+    await validateYoutubeMp4(partMp4Path, {
+      durationSec: totalDurationSec,
+      width,
+      height,
+      fps: 30,
+    });
     fs.renameSync(partMp4Path, mp4Path);
   } catch (err) {
     for (const partial of [partMp4Path, mp4Path, srtPath, vttPath, metaPath]) {

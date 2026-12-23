@@ -11,21 +11,39 @@ export interface RunRenderOptions {
 
 export async function downloadVerifiedMp4(url: string, filename: string): Promise<void> {
   const safeUrl = url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
-  const res = await fetch(safeUrl, { cache: 'no-store' });
+  const res = await fetch(safeUrl, { credentials: 'include', cache: 'no-store' });
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const displayName = filename.toLowerCase().endsWith('.mp4') ? filename : `${filename}.mp4`;
+
   if (!res.ok) {
     let message = `Download failed (HTTP ${res.status}).`;
-    const ct = res.headers.get('content-type') || '';
-    if (ct.includes('application/json')) {
+    if (contentType.includes('application/json')) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
-      if (body.error) message = body.error;
+      if (body.error) message = `${body.error}`;
+      message = `${message} Open the app in a full tab or download "${displayName}" directly from outputs/.`;
+    } else if (contentType.includes('text/html')) {
+      message = `Received an HTML page instead of the MP4 (HTTP ${res.status}, possibly a session or __cookie_check redirect). Open the app in a full tab or download "${displayName}" directly from outputs/.`;
+    } else {
+      message = `${message} Open the app in a full tab or download "${displayName}" directly from outputs/.`;
     }
     throw new Error(message);
   }
 
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('video/mp4')) {
+    if (contentType.includes('text/html')) {
+      throw new Error(
+        `Received an HTML page (e.g., an AI Studio __cookie_check page) instead of video/mp4. Open the app in a full tab or download "${displayName}" directly from outputs/.`,
+      );
+    }
+    if (contentType.includes('application/json')) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const detail = body.error ? ` (${body.error})` : '';
+      throw new Error(
+        `Received a JSON response instead of video/mp4${detail}. Open the app in a full tab or download "${displayName}" directly from outputs/.`,
+      );
+    }
     throw new Error(
-      `Server returned unexpected Content-Type "${contentType || 'unknown'}" instead of video/mp4. Refusing to save a corrupted file.`,
+      `Server returned unexpected Content-Type "${contentType || 'unknown'}" instead of video/mp4. Open the app in a full tab or download "${displayName}" directly from outputs/.`,
     );
   }
 

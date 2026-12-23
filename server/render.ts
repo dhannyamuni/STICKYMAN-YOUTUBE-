@@ -159,7 +159,7 @@ function hasValidFtypBox(filePath: string): boolean {
   }
 }
 
-async function validateYoutubeMp4(
+export async function validateYoutubeMp4(
   filePath: string,
   expected: { durationSec: number; width: number; height: number; fps: number },
 ): Promise<{ durationSec: number; width: number; height: number; fps: number; nbFrames: number }> {
@@ -419,7 +419,7 @@ export function getRenderStatus(jobId: string): RenderJobStatus | null {
 
 let cachedCfrFlag: '-fps_mode' | '-vsync' | null = null;
 
-async function getFfmpegCfrFlag(): Promise<'-fps_mode' | '-vsync'> {
+export async function getFfmpegCfrFlag(): Promise<'-fps_mode' | '-vsync'> {
   if (cachedCfrFlag) return cachedCfrFlag;
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -523,7 +523,7 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
       trimmedScenes.push({
         ...s,
         durationSec: takeDur,
-        wordTimings: s.wordTimings.filter((w) => w.startSec < takeDur),
+        wordTimings: (s.wordTimings || []).filter((w) => w.startSec < takeDur),
       });
       acc += takeDur;
     }
