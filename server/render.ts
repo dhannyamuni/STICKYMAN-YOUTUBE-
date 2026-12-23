@@ -714,11 +714,11 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
 
       if (finalLayers.length === 1) {
         filterParts.push(
-          `${finalLayers[0]}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
+          `${finalLayers[0]}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
         );
       } else {
         filterParts.push(
-          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
+          `${finalLayers.join('')}amix=inputs=${finalLayers.length}:duration=longest:normalize=0,aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,loudnorm=I=-14:TP=-1.5:LRA=11,alimiter=limit=0.95,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[aout]`,
         );
       }
 

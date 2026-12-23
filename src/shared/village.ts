@@ -21,6 +21,11 @@ export interface VillageSettingMeta {
   promptDescription: string;
   backgroundUrl: string;
   defaultSfx: string;
+  /** Vertical ground-plane baseline (0..1) where character feet & shadows rest cleanly above bottom captions. */
+  groundYRatio: {
+    '16:9': number;
+    '9:16': number;
+  };
 }
 
 export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
@@ -31,6 +36,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'sunlit narrow coastal Italian village alley with cream plaster walls, green wooden shutters, hanging white laundry lines, and flower pots along warm cobblestones',
     backgroundUrl: '/api/assets/backgrounds/coastal_alley.png',
     defaultSfx: 'bicycle bell, footsteps on cobblestone, birds',
+    groundYRatio: { '16:9': 0.82, '9:16': 0.8 },
   },
   {
     id: 'fountain_square',
@@ -39,6 +45,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'charming cobblestone Mediterranean village square centered around a carved stone fountain with trickling water and fluttering white doves',
     backgroundUrl: '/api/assets/backgrounds/fountain_square.png',
     defaultSfx: 'fountain water, fluttering doves, distant accordion music',
+    groundYRatio: { '16:9': 0.82, '9:16': 0.79 },
   },
   {
     id: 'seaside_cliff_road',
@@ -47,6 +54,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'winding stone-walled coastal cliff road overlooking terracotta village rooftops, cypress trees, turquoise sea, sailboats, and puffy cumulus clouds',
     backgroundUrl: '/api/assets/backgrounds/seaside_cliff_road.png',
     defaultSfx: 'ocean waves, warm sea breeze, bicycle bell',
+    groundYRatio: { '16:9': 0.82, '9:16': 0.78 },
   },
   {
     id: 'harbour',
@@ -55,6 +63,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'sunny Mediterranean village lane leading toward blue harbour waters with terracotta eaves, blooming pink bougainvillea, and gentle sailboats',
     backgroundUrl: '/api/assets/backgrounds/harbour.png',
     defaultSfx: 'ocean waves, gulls, wooden boat creaks',
+    groundYRatio: { '16:9': 0.81, '9:16': 0.79 },
   },
   {
     id: 'cottage_gate',
@@ -63,6 +72,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'cozy stone village cottage doorway with blue wooden shutters, wooden garden gate, blooming potted flowers, and warm afternoon shade',
     backgroundUrl: '/api/assets/backgrounds/cottage_gate.png',
     defaultSfx: 'wooden gate latch, birdsong, footsteps on cobblestone',
+    groundYRatio: { '16:9': 0.82, '9:16': 0.8 },
   },
   {
     id: 'sunset_cliff',
@@ -71,6 +81,7 @@ export const VILLAGE_SETTINGS: VillageSettingMeta[] = [
       'golden-hour sunset coastal cliff road glowing amber and peach above the shimmering Mediterranean bay and warmly lit hillside town',
     backgroundUrl: '/api/assets/backgrounds/sunset_cliff.png',
     defaultSfx: 'gentle ocean waves, warm evening breeze, soft accordion music',
+    groundYRatio: { '16:9': 0.8, '9:16': 0.78 },
   },
 ];
 
@@ -129,6 +140,17 @@ export const RECOMMENDED_CHARACTER_VOICES: Array<{ id: string; label: string }> 
 
 export function getVillageSetting(id?: VillageSettingId): VillageSettingMeta {
   return VILLAGE_SETTINGS.find((s) => s.id === id) || VILLAGE_SETTINGS[0];
+}
+
+export function getVillageGroundYRatio(
+  id: VillageSettingId | undefined,
+  aspectRatio: '16:9' | '9:16',
+): number {
+  const setting = getVillageSetting(id);
+  const raw = setting.groundYRatio[aspectRatio];
+  // Always keep feet and contact shadows safely above the bottom 2-line caption pill
+  const maxSafe = aspectRatio === '9:16' ? 0.81 : 0.83;
+  return Math.min(maxSafe, Math.max(0.68, raw));
 }
 
 export function getVillageCameraMeta(id?: string) {

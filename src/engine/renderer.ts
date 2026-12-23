@@ -8,7 +8,7 @@ import type {
   VisualStyle,
 } from '../shared/types.ts';
 import { resolveSceneCharacters } from '../shared/presets.ts';
-import { getVillageSetting } from '../shared/village.ts';
+import { getVillageGroundYRatio, getVillageSetting } from '../shared/village.ts';
 import {
   balanceWordsAcrossTwoLines,
   estimateWordTimings,
@@ -196,6 +196,116 @@ export function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
     default:
       return 'idle';
   }
+}
+
+const DIALOGUE_REPEAT_POSES = new Set<Scene['pose']>(['explaining', 'idle', 'happy', 'pointing']);
+
+/**
+ * Varies repeated generic dialogue poses across consecutive beats so back-to-back scenes
+ * alternate between pointing, explaining, and smirk instead of looking static/identical.
+ */
+export function resolveVariedSpeakerAction(
+  pose: Scene['pose'],
+  expression: Scene['expression'],
+  prevPose?: Scene['pose'],
+  sceneIndex = 0,
+): { pose: Scene['pose']; expression: Scene['expression'] } {
+  if (!prevPose || pose !== prevPose || !DIALOGUE_REPEAT_POSES.has(pose)) {
+    return { pose, expression };
+  }
+  const cycle: Array<{ pose: Scene['pose']; expression: Scene['expression'] }> = [
+    { pose: 'pointing', expression: expression === 'neutral' ? 'focused' : expression },
+    { pose: 'explaining', expression: expression === 'neutral' || expression === 'happy' ? 'smirk' : expression },
+    { pose: 'explaining', expression: expression === 'neutral' ? 'happy' : expression },
+  ];
+  const pick = cycle[Math.abs(sceneIndex) % cycle.length];
+  if (pick.pose === prevPose && pick.expression === expression) {
+    return cycle[(Math.abs(sceneIndex) + 1) % cycle.length];
+  }
+  return pick;
+}
+
+/**
+ * Resolves paired listener pose/expression/VFX for a non-speaking character on stage.
+ * - hit_recoil / knockout / impact_star on speaker -> listener plays slap (or punch) during the impact window
+ * - slap / punch / kick on speaker -> listener plays hit_recoil + impact_star
+ * - kuthu_dance / celebrating in a comedy conflict beat -> losing character plays cry + tears
+ */
+export function resolvePairedListenerAction(params: {
+  speakerPose: Scene['pose'];
+  speakerExpression: Scene['expression'];
+  speakerVfx?: ComicVfxId[];
+  localTime?: number;
+  isComedyConflict?: boolean;
+}): { pose: RigActionMode; expression: RigExpression; vfx?: ComicVfxId[] } {
+  const t = params.localTime ?? 0;
+  const hasImpactVfx = Boolean(params.speakerVfx?.includes('impact_star'));
+  const speakerIsReceivingHit =
+    params.speakerPose === 'hit_recoil' ||
+    params.speakerPose === 'knockout' ||
+    params.speakerPose === 'fall_down' ||
+    (hasImpactVfx &&
+      params.speakerPose !== 'slap' &&
+      params.speakerPose !== 'punch' &&
+      params.speakerPose !== 'kick');
+
+  if (speakerIsReceivingHit) {
+    const attackPose: RigActionMode = params.speakerPose === 'knockout' ? 'punch' : 'slap';
+    // Hold the attacker slap/punch pose through the primary impact window, then settle into proud/smirk
+    if (t <= 1.25) {
+      return {
+        pose: attackPose,
+        expression: 'angry',
+        vfx: ['impact_star', 'speed_lines'],
+      };
+    }
+    return {
+      pose: 'fight_stance',
+      expression: 'smirk',
+      vfx: undefined,
+    };
+  }
+
+  if (params.speakerPose === 'slap' || params.speakerPose === 'punch' || params.speakerPose === 'kick') {
+    return {
+      pose: 'hit_recoil',
+      expression: params.speakerPose === 'slap' ? 'terrified' : 'dizzy',
+      vfx: ['impact_star'],
+    };
+  }
+
+  if (
+    params.isComedyConflict &&
+    (params.speakerPose === 'kuthu_dance' || params.speakerPose === 'celebrating')
+  ) {
+    return {
+      pose: 'cry',
+      expression: 'crying',
+      vfx: ['tears'],
+    };
+  }
+
+  if (params.speakerPose === 'laugh' || params.speakerExpression === 'laughing') {
+    return {
+      pose: params.isComedyConflict ? 'cry' : 'facepalm',
+      expression: params.isComedyConflict ? 'crying' : 'confused',
+      vfx: params.isComedyConflict ? ['tears'] : ['sweat_drop'],
+    };
+  }
+
+  if (params.speakerExpression === 'angry' || params.speakerExpression === 'evil') {
+    return {
+      pose: 'shocked',
+      expression: 'terrified',
+      vfx: ['sweat_drop'],
+    };
+  }
+
+  return {
+    pose: 'idle',
+    expression: 'neutral',
+    vfx: undefined,
+  };
 }
 
 function buildRigDataUrl(
@@ -2090,8 +2200,41 @@ export function renderAnimeStoryboardCard(
       const spacing = Math.min(width * 0.27, (width * 0.78) / Math.max(1, count));
       const totalSpan = spacing * (count - 1);
       const startX = width / 2 - totalSpan / 2;
-      // Raised ground baseline so feet and preview nameplates clear the 2-line bottom caption pill
-      const streetGroundY = height * (isVertical ? 0.67 : 0.71);
+      // Per-background ground-plane Y so feet and shadows sit on the painted street/ledge above bottom captions
+      const groundYRatio = getVillageGroundYRatio(scene.setting, isVertical ? '9:16' : '16:9');
+      const streetGroundY = height * groundYRatio;
+
+      const sceneIndex = Math.max(0, project.scenes.findIndex((s) => s.id === scene.id));
+      const prevScene = opts?.prevScene || (sceneIndex > 0 ? project.scenes[sceneIndex - 1] : undefined);
+      const variedSpeaker = resolveVariedSpeakerAction(
+        scene.pose,
+        scene.expression,
+        prevScene?.pose,
+        sceneIndex,
+      );
+      const speakerVfx = resolveAutoVfx(variedSpeaker.pose, variedSpeaker.expression, scene.vfx);
+      const isComedyConflict = project.scenes.some(
+        (s) =>
+          s.pose === 'slap' ||
+          s.pose === 'punch' ||
+          s.pose === 'kick' ||
+          s.pose === 'hit_recoil' ||
+          s.pose === 'knockout' ||
+          s.pose === 'fall_down' ||
+          s.pose === 'fight_stance' ||
+          s.pose === 'angry' ||
+          s.expression === 'angry' ||
+          s.expression === 'crying' ||
+          s.expression === 'terrified' ||
+          Boolean(s.vfx?.includes('impact_star')),
+      );
+      const pairedListener = resolvePairedListenerAction({
+        speakerPose: variedSpeaker.pose,
+        speakerExpression: variedSpeaker.expression,
+        speakerVfx,
+        localTime,
+        isComedyConflict,
+      });
 
       for (let i = 0; i < count; i++) {
         const id = sceneCastIds[i];
@@ -2103,11 +2246,13 @@ export function renderAnimeStoryboardCard(
         const cx = startX + i * spacing;
 
         if (rig) {
-          const rigPose: RigActionMode = isSpeaker ? mapScenePoseToRigPose(scene.pose) : 'idle';
+          const rigPose: RigActionMode = isSpeaker
+            ? mapScenePoseToRigPose(variedSpeaker.pose)
+            : pairedListener.pose;
           const rigExpr: RigExpression = isSpeaker
-            ? mapSceneExpressionToRigExpression(scene.expression)
-            : 'neutral';
-          const rigVfx = isSpeaker ? resolveAutoVfx(scene.pose, scene.expression, scene.vfx) : undefined;
+            ? mapSceneExpressionToRigExpression(variedSpeaker.expression)
+            : pairedListener.expression;
+          const rigVfx = isSpeaker ? speakerVfx : pairedListener.vfx;
           const rigMouth = mapMouthStateToRigMouth(mouthInfo.state, isSpeaker && mouthInfo.isSpeaking);
           const rigImg = getRigFrameImage(
             rig,
@@ -2127,23 +2272,24 @@ export function renderAnimeStoryboardCard(
           const topY = streetGroundY - drawH * baselineRatio;
 
           ctx.save();
-          ctx.globalAlpha = isSpeaker ? 1 : 0.9;
+          ctx.globalAlpha = isSpeaker ? 1 : 0.94;
           ctx.drawImage(rigImg, cx - drawW / 2, topY, drawW, drawH);
 
           // Compact speaker nameplate tucked cleanly beneath baseline (hidden during MP4 export)
           if (!hideExportLabels) {
             const label = sceneChar?.name || ch?.name || rig.name;
             const labelSize = Math.max(11, Math.round(minDim * 0.02));
+            const labelY = Math.min(height - labelSize - 14, streetGroundY + 6);
             ctx.font = `${isSpeaker ? 700 : 500} ${labelSize}px "DM Sans", system-ui, sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'top';
             ctx.fillStyle = isSpeaker ? 'rgba(14, 16, 19, 0.72)' : 'rgba(14, 16, 19, 0.42)';
             const tw = ctx.measureText(label).width;
             ctx.beginPath();
-            ctx.roundRect(cx - tw / 2 - 8, streetGroundY + 6, tw + 16, labelSize + 8, 6);
+            ctx.roundRect(cx - tw / 2 - 8, labelY, tw + 16, labelSize + 8, 6);
             ctx.fill();
             ctx.fillStyle = isSpeaker ? '#FFF9EC' : 'rgba(255,250,235,0.82)';
-            ctx.fillText(label, cx, streetGroundY + 10);
+            ctx.fillText(label, cx, labelY + 4);
           }
           ctx.restore();
           continue;

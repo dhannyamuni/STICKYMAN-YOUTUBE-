@@ -17,6 +17,7 @@ import {
 import { formatSrt, formatVtt } from '../src/shared/subtitles.ts';
 import type { Scene } from '../src/shared/types.ts';
 import { resolveAutoVfx } from '../src/engine/vfx.ts';
+import { resolveVariedSpeakerAction } from '../src/engine/renderer.ts';
 import {
   ASSETS_BACKGROUNDS_DIR,
   OUTPUTS_DIR,
@@ -45,6 +46,22 @@ export function compileSkitTimeline(
 
   let cursorMs = 0;
   let prevShot: DirectorBeatTimeline['camera']['shot'] | null = null;
+  let prevSpeakerPose: Scene['pose'] | undefined;
+  const isComedyConflict = skit.beats.some(
+    (b) =>
+      b.pose === 'slap' ||
+      b.pose === 'punch' ||
+      b.pose === 'kick' ||
+      b.pose === 'hit_recoil' ||
+      b.pose === 'knockout' ||
+      b.pose === 'fall_down' ||
+      b.pose === 'fight_stance' ||
+      b.pose === 'angry' ||
+      b.expression === 'angry' ||
+      b.expression === 'crying' ||
+      b.expression === 'terrified' ||
+      Boolean(b.vfx?.includes('impact_star')),
+  );
   const beats: DirectorBeatTimeline[] = [];
 
   for (let i = 0; i < skit.beats.length; i++) {
@@ -63,33 +80,50 @@ export function compileSkitTimeline(
     const endMs = audioEndMs + pauseAfterMs;
     cursorMs = endMs;
 
+    // Vary repeated generic dialogue poses across consecutive beats (pointing / explaining / smirk)
+    const varied = resolveVariedSpeakerAction(beat.pose, beat.expression, prevSpeakerPose, i);
+    const speakerPose = varied.pose;
+    const speakerExpression = varied.expression;
+    prevSpeakerPose = speakerPose;
+
     const rawCamera = resolveCameraCut(beat, prevShot, i, skit.cast);
-    const isImpactBeat = beat.pose === 'slap' || beat.pose === 'punch' || beat.pose === 'kick';
+    const isAttackerImpact = speakerPose === 'slap' || speakerPose === 'punch' || speakerPose === 'kick';
+    const isVictimImpact =
+      speakerPose === 'hit_recoil' || speakerPose === 'knockout' || speakerPose === 'fall_down';
+    // Resolve comic VFX overlays automatically from pose + expression + explicit beat.vfx
+    const vfx = resolveAutoVfx(speakerPose, speakerExpression, beat.vfx);
+    const hasImpactStar = vfx.includes('impact_star');
+    const isImpactBeat = isAttackerImpact || isVictimImpact || hasImpactStar;
     const camera = isImpactBeat && !rawCamera.shake ? { ...rawCamera, shake: true } : rawCamera;
     prevShot = camera.shot;
 
-    // Resolve comic VFX overlays automatically from pose + expression + explicit beat.vfx
-    const vfx = resolveAutoVfx(beat.pose, beat.expression, beat.vfx);
-
-    // Assign listener reactions to every non-speaking cast member (e.g., slap -> hit_recoil)
+    // Assign paired listener reactions to every non-speaking cast member
     const reactions: Record<string, SkitListenerReaction> = {};
     for (const member of skit.cast) {
       if (member.id === beat.speaker) continue;
       reactions[member.id] =
         beat.listenerReaction ||
-        (isImpactBeat
-          ? 'hit_recoil'
-          : beat.pose === 'laugh'
-            ? 'laugh'
-            : beat.pose === 'cry' || beat.expression === 'crying'
+        (isVictimImpact || (hasImpactStar && !isAttackerImpact)
+          ? speakerPose === 'knockout'
+            ? 'punch'
+            : 'slap'
+          : isAttackerImpact
+            ? 'hit_recoil'
+            : isComedyConflict && (speakerPose === 'kuthu_dance' || speakerPose === 'celebrating')
               ? 'cry'
-              : beat.expression === 'angry' || beat.expression === 'evil'
-                ? 'shocked'
-                : beat.expression === 'surprised' || beat.expression === 'terrified'
-                  ? 'surprised'
-                  : beat.expression === 'happy' || beat.expression === 'laughing'
-                    ? 'laugh'
-                    : 'nod');
+              : speakerPose === 'laugh' || speakerExpression === 'laughing'
+                ? isComedyConflict
+                  ? 'cry'
+                  : 'laugh'
+                : speakerPose === 'cry' || speakerExpression === 'crying'
+                  ? 'cry'
+                  : speakerExpression === 'angry' || speakerExpression === 'evil'
+                    ? 'shocked'
+                    : speakerExpression === 'surprised' || speakerExpression === 'terrified'
+                      ? 'surprised'
+                      : speakerExpression === 'happy'
+                        ? 'laugh'
+                        : 'nod');
     }
 
     const textCues = resolveTextCueTimings(
@@ -113,8 +147,8 @@ export function compileSkitTimeline(
       startFrame: Math.round((startMs / 1000) * fps),
       endFrame: Math.round((endMs / 1000) * fps),
       camera,
-      speakerPose: beat.pose,
-      speakerExpression: beat.expression,
+      speakerPose,
+      speakerExpression,
       vfx,
       reactions,
       sfx: beat.sfx,

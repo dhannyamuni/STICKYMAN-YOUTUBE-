@@ -69,8 +69,103 @@ async function probeAudioDuration(filePath: string): Promise<number | null> {
 
 const MIN_VALID_MP3_BYTES = 100;
 const EDGE_TTS_ATTEMPT_TIMEOUT_MS = 25000;
+const EDGE_TTS_MIN_INTERVAL_MS = 1200;
+const EDGE_TTS_CACHE_MAX_ENTRIES = 120;
+const RATE_LIMIT_ERROR_RE = /429|rate.?limit/i;
 const TRANSIENT_TTS_ERROR_RE =
   /429|502|503|504|rate.?limit|timeout|timed out|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT|ENOTFOUND|socket hang up|fetch failed|websocket|1006|1011|1013|closed before turn\.end|NoAudioReceived|empty audio/i;
+const TAMIL_SCRIPT_RE = /[\u0B80-\u0BFF]/;
+
+let edgeTtsQueue: Promise<unknown> = Promise.resolve();
+let lastEdgeTtsCompletedAt = 0;
+let edgeTtsCooldownUntil = 0;
+
+interface CachedEdgeTtsResult {
+  audioBuf: Buffer;
+  wordTimings: WordTiming[];
+  durationSec: number;
+}
+
+const edgeTtsMemoryCache = new Map<string, CachedEdgeTtsResult>();
+
+function computeEdgeTtsCacheKey(params: {
+  text: string;
+  voice: string;
+  rate: string;
+  pitch: string;
+}): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      [params.voice, normalizeRate(params.rate), normalizePitch(params.pitch), params.text.trim()].join('|'),
+      'utf-8',
+    )
+    .digest('hex');
+}
+
+function getCachedEdgeTts(key: string): CachedEdgeTtsResult | undefined {
+  const hit = edgeTtsMemoryCache.get(key);
+  if (!hit) return undefined;
+  // Refresh insertion order for simple LRU eviction
+  edgeTtsMemoryCache.delete(key);
+  edgeTtsMemoryCache.set(key, hit);
+  return hit;
+}
+
+function setCachedEdgeTts(key: string, value: CachedEdgeTtsResult): void {
+  if (edgeTtsMemoryCache.has(key)) {
+    edgeTtsMemoryCache.delete(key);
+  } else if (edgeTtsMemoryCache.size >= EDGE_TTS_CACHE_MAX_ENTRIES) {
+    const oldestKey = edgeTtsMemoryCache.keys().next().value;
+    if (oldestKey) edgeTtsMemoryCache.delete(oldestKey);
+  }
+  edgeTtsMemoryCache.set(key, value);
+}
+
+function writeBufferAtomically(outMp3: string, audioBuf: Buffer): void {
+  const tmpPath = `${outMp3}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, audioBuf);
+    const stat = fs.statSync(tmpPath);
+    if (stat.size < MIN_VALID_MP3_BYTES) {
+      throw new Error(`Written TTS audio file is empty (${stat.size} bytes).`);
+    }
+    fs.renameSync(tmpPath, outMp3);
+  } catch (writeErr) {
+    removeFileQuietly(tmpPath);
+    throw writeErr;
+  }
+}
+
+export function getEdgeTtsRetryDelayMs(attempt: number, isRateLimit: boolean, randomVal = Math.random()): number {
+  const jitter = Math.floor(randomVal * 400);
+  if (isRateLimit) {
+    const baseMs = Math.min(12000, 2000 * Math.pow(2, Math.max(0, attempt - 1)));
+    return baseMs + jitter;
+  }
+  const baseMs = Math.min(6000, 800 * Math.pow(2, Math.max(0, attempt - 1)));
+  return baseMs + jitter;
+}
+
+function runSerializedEdgeTts<T>(fn: () => Promise<T>): Promise<T> {
+  const next = edgeTtsQueue.then(async () => {
+    const now = Date.now();
+    const minIntervalWait = Math.max(0, lastEdgeTtsCompletedAt + EDGE_TTS_MIN_INTERVAL_MS - now);
+    const cooldownWait = Math.max(0, edgeTtsCooldownUntil - now);
+    const waitMs = Math.max(minIntervalWait, cooldownWait);
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+    try {
+      return await fn();
+    } finally {
+      lastEdgeTtsCompletedAt = Date.now();
+    }
+  });
+  // Keep queue chain alive even if a single call rejects
+  edgeTtsQueue = next.catch(() => undefined);
+  return next;
+}
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -197,27 +292,52 @@ async function synthesizeViaNodeEdgeTts(params: {
   pitch: string;
   outMp3?: string;
 }): Promise<{ audioBuf: Buffer; wordTimings: WordTiming[]; durationSec: number }> {
-  const maxAttempts = 4;
-  let lastErr: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await synthesizeViaNodeEdgeTtsOnce(params);
-    } catch (err) {
-      lastErr = err;
-      removeFileQuietly(params.outMp3);
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = TRANSIENT_TTS_ERROR_RE.test(msg);
-      if (!isTransient || attempt === maxAttempts) {
-        throw new Error(formatTtsErrorMessage(err, params.voice, attempt), { cause: err });
-      }
-      const delayMs = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
-      console.warn(
-        `[tts] Transient Edge TTS error for "${params.voice}" (attempt ${attempt}/${maxAttempts}), retrying in ${delayMs}ms: ${msg}`,
-      );
-      await sleep(delayMs);
+  const cacheKey = computeEdgeTtsCacheKey(params);
+  const cached = getCachedEdgeTts(cacheKey);
+  if (cached) {
+    if (params.outMp3) {
+      writeBufferAtomically(params.outMp3, cached.audioBuf);
     }
+    return cached;
   }
-  throw new Error(formatTtsErrorMessage(lastErr, params.voice, maxAttempts));
+
+  return runSerializedEdgeTts(async () => {
+    // Re-check cache after waiting in queue in case an earlier identical request populated it
+    const cachedAfterWait = getCachedEdgeTts(cacheKey);
+    if (cachedAfterWait) {
+      if (params.outMp3) {
+        writeBufferAtomically(params.outMp3, cachedAfterWait.audioBuf);
+      }
+      return cachedAfterWait;
+    }
+
+    const maxAttempts = 4;
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const res = await synthesizeViaNodeEdgeTtsOnce(params);
+        edgeTtsCooldownUntil = 0;
+        setCachedEdgeTts(cacheKey, res);
+        return res;
+      } catch (err) {
+        lastErr = err;
+        removeFileQuietly(params.outMp3);
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTransient = TRANSIENT_TTS_ERROR_RE.test(msg);
+        const isRateLimit = RATE_LIMIT_ERROR_RE.test(msg);
+        if (isRateLimit) {
+          const cooldownMs = getEdgeTtsRetryDelayMs(attempt, true);
+          edgeTtsCooldownUntil = Math.max(edgeTtsCooldownUntil, Date.now() + cooldownMs);
+        }
+        if (!isTransient || attempt === maxAttempts) {
+          throw new Error(formatTtsErrorMessage(err, params.voice, attempt), { cause: err });
+        }
+        const delayMs = getEdgeTtsRetryDelayMs(attempt, isRateLimit);
+        await sleep(delayMs);
+      }
+    }
+    throw new Error(formatTtsErrorMessage(lastErr, params.voice, maxAttempts));
+  });
 }
 
 function runPythonHelper(
@@ -316,6 +436,7 @@ const SAMPLE_TEXT_BY_LANG: Record<string, string> = {
   ar: 'مرحباً! هكذا سيبدو صوت التعليق في الفيديو الخاص بك.',
   ru: 'Привет! Так будет звучать озвучка вашего видео.',
   nl: 'Hallo! Zo klinkt de stem voor jouw uitlegvideo.',
+  ta: 'வணக்கம்! இது உங்கள் தமிழ் குரல் மாதிரி.',
 };
 
 function getDefaultEdgeVoice(): string {
@@ -422,14 +543,19 @@ export async function synthesizeScenesWithEdgeTts(params: {
       VALID_VOICE_RE.test(scene.secondVoice)
         ? scene.secondVoice
         : undefined;
-    const sceneVoice = villageSpeakerVoice || groupVoice || duoVoice || defaultVoice;
+    const resolvedCastVoice = villageSpeakerVoice || groupVoice || duoVoice;
+    const textIsTamil = TAMIL_SCRIPT_RE.test(text);
+    const defaultIsTamil = defaultVoice.toLowerCase().startsWith('ta-');
+    const castVoiceIsTamil = Boolean(resolvedCastVoice?.toLowerCase().startsWith('ta-'));
+    const sceneVoice =
+      textIsTamil && !castVoiceIsTamil
+        ? defaultIsTamil
+          ? defaultVoice
+          : 'ta-IN-ValluvarNeural'
+        : resolvedCastVoice || defaultVoice;
 
     const filename = sanitizeFilename(`tts_${Date.now()}_${i + 1}_${scene.id.slice(-6)}.mp3`);
     const outMp3 = path.join(TEMP_TTS_DIR, filename);
-
-    if (i > 0) {
-      await sleep(350);
-    }
 
     let wordTimings: WordTiming[];
     let rawDurationSec: number;

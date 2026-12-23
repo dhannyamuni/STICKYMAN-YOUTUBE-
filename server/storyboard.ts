@@ -5,7 +5,11 @@ import type {
   Scene,
   VillageCharacter,
 } from '../src/shared/types.ts';
-import { detectRequestedAspectRatio } from '../src/shared/presets.ts';
+import {
+  DEFAULT_TAMIL_VOICE,
+  detectRequestedAspectRatio,
+  detectTamilContent,
+} from '../src/shared/presets.ts';
 import {
   type SkitCheckReport,
   type SkitDocument,
@@ -36,16 +40,27 @@ import {
   sanitizeRouterSettings,
 } from './llm/router.ts';
 
-function buildSystemPrompt(
+export function buildTamilPreservationInstruction(preserveTamil: boolean): string {
+  if (!preserveTamil) return '';
+  return `\nCRITICAL LANGUAGE RULE: The input contains Tamil script (தமிழ்) or requests Tamil / Kongu Tamil dialogue.
+- Every scene's "narration", "dialogue.line", and "headlineOverlay" / caption MUST be written STRICTLY in Tamil Unicode script (U+0B80–U+0BFF).
+- NEVER translate Tamil dialogue into English, and NEVER romanize Tamil into Latin letters (Tanglish).
+- Preserve spoken Tamil / Kongu Tamil humor and wording faithfully.
+- Keep "visual_prompt", "setting", "camera", "pose", "expression", "prop", "transition", "sfxCue", and "sfx" in English for the animation engine.\n`;
+}
+
+export function buildSystemPrompt(
   aspectRatio: AspectRatio,
   targetDurationSec: number,
   activeCast: VillageCharacter[],
   template?: SkitTemplateId,
+  preserveTamil = false,
 ): string {
   const idealScenes = targetDurationSec <= 30 ? '4 to 6' : targetDurationSec <= 60 ? '7 to 10' : '12 to 18';
   const templateHint = template
     ? `\nUse the "${template}" comedy skit structure for pacing, beat rhythm, and punchline timing.\n`
     : '';
+  const tamilRule = buildTamilPreservationInstruction(preserveTamil);
   const castBlock =
     activeCast.length > 0
       ? `\nAvailable story cast (use exact IDs in "characters" and "dialogue.speakerId"):\n${activeCast
@@ -54,7 +69,7 @@ function buildSystemPrompt(
       : '';
   return `You are a storyboard director for a Studio Ghibli-inspired coastal Mediterranean village stickman video engine.
 Break the user's topic or script into ${idealScenes} timed scenes (~5 seconds each) totaling approximately ${targetDurationSec} seconds for a ${aspectRatio} video.
-${templateHint}${castBlock}
+${templateHint}${tamilRule}${castBlock}
 Return STRICT JSON matching this exact shape (no markdown fences, no extra commentary):
 {
   "title": "Short video title",
@@ -85,13 +100,17 @@ Allowed expression values: neutral, happy, surprised, focused, concerned, angry,
 Allowed vfx values (optional array): anger_vein, sweat_drop, tears, hearts, spark, impact_star, speed_lines, dust_puff, music_notes, zzz, question_marks, stars_orbit
 Allowed prop values: none, lightbulb, chart, laptop, clock, book, rocket, speech-bubble, gear, coin-stack
 Allowed transition values: cut, fade, slide-left, slide-up, ink-wipe
-Allowed sfxCue values: none, whoosh, pop, chime, typing`;
+Allowed sfxCue values: none, whoosh, pop, chime, typing
+- Vary speaker poses across consecutive dialogue beats (rotate between pointing, explaining, smirk, shrug) so back-to-back scenes feel lively and distinct.
+- If including a call-to-action on the final beat, keep it natural — prefer "Comment below and subscribe!" (never awkward phrasing like "subscribe in the comments").`;
 }
 
-function buildSingleSceneSystemPrompt(
+export function buildSingleSceneSystemPrompt(
   aspectRatio: AspectRatio,
   activeCast: VillageCharacter[],
+  preserveTamil = false,
 ): string {
+  const tamilRule = buildTamilPreservationInstruction(preserveTamil);
   const castBlock =
     activeCast.length > 0
       ? `\nAvailable story cast (use exact IDs in "characters" and "dialogue.speakerId"):\n${activeCast
@@ -100,7 +119,7 @@ function buildSingleSceneSystemPrompt(
       : '';
   return `You are a storyboard director rewriting ONE scene for a ${aspectRatio} Studio Ghibli-inspired coastal Mediterranean village stickman video.
 Keep continuity with surrounding scenes and make the line vivid, concise (8-22 words), and easy to animate.
-${castBlock}
+${tamilRule}${castBlock}
 Return STRICT JSON for ONE scene object (no markdown fences, no commentary):
 {
   "narration": "1 concise spoken line (8-22 words).",
@@ -138,14 +157,20 @@ export async function generateStoryboard(params: {
   latencyMs: number;
   estimatedTokens: ReturnType<typeof estimateTokensAndCost>;
   aspectRatio: AspectRatio;
+  detectedLanguage?: 'ta' | 'en';
+  recommendedVoice?: string;
   title?: string;
   scenes: Scene[];
 }> {
   if (!params.topic.trim() && !params.script.trim()) {
     throw new Error('Enter a topic or paste a script before generating a storyboard.');
   }
-  const detectedAspectRatio = detectRequestedAspectRatio(`${params.topic}\n${params.script}`);
+  const combinedInput = `${params.topic}\n${params.script}`;
+  const detectedAspectRatio = detectRequestedAspectRatio(combinedInput);
   const effectiveAspectRatio: AspectRatio = detectedAspectRatio || params.aspectRatio;
+  const preserveTamil = detectTamilContent(combinedInput);
+  const detectedLanguage: 'ta' | 'en' = preserveTamil ? 'ta' : 'en';
+  const recommendedVoice = preserveTamil ? DEFAULT_TAMIL_VOICE : undefined;
 
   const library = getCharacterLibrary().characters;
   const activeCast =
@@ -185,6 +210,8 @@ export async function generateStoryboard(params: {
       latencyMs: Date.now() - startTs,
       estimatedTokens,
       aspectRatio: effectiveAspectRatio,
+      detectedLanguage,
+      recommendedVoice,
       ...offline,
     };
   }
@@ -194,6 +221,7 @@ export async function generateStoryboard(params: {
     params.targetDurationSec,
     activeCast,
     params.template,
+    preserveTamil,
   );
   const userPrompt = params.script.trim()
     ? `Topic: ${params.topic || 'Coastal Village Story'}\n\nScript to convert into scenes:\n${params.script.trim()}`
@@ -237,7 +265,7 @@ export async function generateStoryboard(params: {
           settings,
           task: 'storyboard',
           systemPrompt: 'You are a strict JSON repair tool. Return only valid JSON.',
-          userPrompt: buildJsonRepairPrompt(call.text, validationError),
+          userPrompt: buildJsonRepairPrompt(call.text, validationError, preserveTamil),
           jsonMode: true,
           jsonSchema: STORYBOARD_JSON_SCHEMA,
         });
@@ -309,6 +337,8 @@ export async function generateStoryboard(params: {
         params.targetDurationSec,
       ),
       aspectRatio: effectiveAspectRatio,
+      detectedLanguage,
+      recommendedVoice,
       ...normalized,
     };
   } catch (err) {
@@ -327,6 +357,8 @@ export async function generateStoryboard(params: {
         latencyMs: Date.now() - overallStart,
         estimatedTokens,
         aspectRatio: effectiveAspectRatio,
+        detectedLanguage,
+        recommendedVoice,
         ...offline,
       };
     }
@@ -383,7 +415,16 @@ export async function regenerateSingleScene(params: {
     };
   }
 
-  const systemPrompt = buildSingleSceneSystemPrompt(params.aspectRatio, activeCast);
+  const preserveTamil = detectTamilContent(
+    [
+      params.topic,
+      params.targetScene.narration,
+      params.prevNarration || '',
+      params.nextNarration || '',
+      params.instruction || '',
+    ].join('\n'),
+  );
+  const systemPrompt = buildSingleSceneSystemPrompt(params.aspectRatio, activeCast, preserveTamil);
   const userPrompt = [
     `Story topic: ${params.topic || 'Coastal Village Story'}`,
     `Scene position: ${params.sceneIndex + 1} of ${params.totalScenes}`,

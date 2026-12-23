@@ -284,9 +284,16 @@ export function validateStoryboardShape(parsed: unknown): { ok: true } | { ok: f
   return { ok: true };
 }
 
-export function buildJsonRepairPrompt(rawBrokenOutput: string, validationError: string): string {
+export function buildJsonRepairPrompt(
+  rawBrokenOutput: string,
+  validationError: string,
+  preserveTamil = false,
+): string {
+  const tamilRule = preserveTamil
+    ? '\nCRITICAL: Keep every "narration" and "dialogue.line" STRICTLY in Tamil Unicode script (தமிழ், U+0B80–U+0BFF). Do NOT translate Tamil lines into English.'
+    : '';
   return `The following draft failed JSON storyboard validation (${validationError}).
-Repair it and return STRICT valid JSON ONLY matching {"title": string, "scenes": [{"narration": string, "headlineOverlay": string, "durationSec": number, "characters": string[], "dialogue": {"speakerId": string, "line": string}, "setting": string, "camera": string, "pose": string, "expression": string, "prop": string, "transition": string, "sfxCue": string, "visual_prompt": string, "sfx": string}]}.
+Repair it and return STRICT valid JSON ONLY matching {"title": string, "scenes": [{"narration": string, "headlineOverlay": string, "durationSec": number, "characters": string[], "dialogue": {"speakerId": string, "line": string}, "setting": string, "camera": string, "pose": string, "expression": string, "prop": string, "transition": string, "sfxCue": string, "visual_prompt": string, "sfx": string}]}.${tamilRule}
 No markdown fences, no commentary.
 
 Draft:

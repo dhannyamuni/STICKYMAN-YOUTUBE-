@@ -116,7 +116,12 @@ export function AudioExportPanel({
   const isAiVideo = project.renderMode === 'ai-video';
   const voicedCount = project.scenes.filter((s) => Boolean(s.audioUrl)).length;
   const readyClipsCount = project.scenes.filter((s) => Boolean(s.clipFilename)).length;
-  const voices = availableVoices.length > 0 ? availableVoices : EDGE_TTS_VOICES;
+  const baseVoices = availableVoices.length > 0 ? availableVoices : EDGE_TTS_VOICES;
+  const activeVoiceFallback =
+    !baseVoices.some((v) => v.id === project.voice)
+      ? EDGE_TTS_VOICES.find((v) => v.id === project.voice)
+      : undefined;
+  const voices = activeVoiceFallback ? [activeVoiceFallback, ...baseVoices] : baseVoices;
   const captionConfig: CaptionConfig = project.captionConfig || DEFAULT_CAPTION_CONFIG;
   const pitchHz = parsePitchHz(project.speechPitch);
   const exportQuality: ExportQuality = project.exportQuality || 'standard';
@@ -606,8 +611,8 @@ export function AudioExportPanel({
           </label>
 
           {project.scenes.length > 0 && voicedCount === 0 && !project.allowSilent && (
-            <p className="text-[11px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-md px-2.5 py-1.5 leading-snug">
-              0/{project.scenes.length} scenes voiced. Generate Voiceover first or check &quot;Silent / No Voice&quot;.
+            <p className="text-[11px] text-[#949DA9] bg-[#0E1013] border border-[#262B34] rounded-md px-2.5 py-1.5 leading-snug">
+              0/{project.scenes.length} scenes voiced · Render MP4 will auto-generate voiceover first (or check &quot;Silent / No Voice&quot;).
             </p>
           )}
 

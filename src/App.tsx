@@ -12,7 +12,10 @@ import {
   buildProjectFromTemplate,
   createDefaultProject,
   createScene,
+  DEFAULT_TAMIL_VOICE,
   detectRequestedAspectRatio,
+  detectTamilContent,
+  shouldUseTamilVoice,
   splitScriptToScenes,
   type NicheTemplate,
 } from './shared/presets.ts';
@@ -530,16 +533,36 @@ export default function App() {
 
   const handleUpdateProject = useCallback(
     (patch: Partial<Project>) => {
-      commitProject((prev) => ({ ...prev, ...patch }));
+      let switchedToTamil = false;
+      commitProject((prev) => {
+        const next: Project = { ...prev, ...patch };
+        if (
+          patch.voice === undefined &&
+          patch.voiceLocaleFilter === undefined &&
+          (patch.rawScript !== undefined || patch.topic !== undefined)
+        ) {
+          const prevHasTamil = detectTamilContent(`${prev.topic || ''}\n${prev.rawScript || ''}`);
+          const nextHasTamil = detectTamilContent(`${next.topic || ''}\n${next.rawScript || ''}`);
+          if (!prevHasTamil && nextHasTamil && !next.voice.startsWith('ta-')) {
+            next.voiceLocaleFilter = 'ta';
+            next.voice = DEFAULT_TAMIL_VOICE;
+            switchedToTamil = true;
+          }
+        }
+        return next;
+      });
+      if (switchedToTamil) {
+        void fetchVoices('ta');
+      }
     },
-    [commitProject],
+    [commitProject, fetchVoices],
   );
 
   const handleUpdateScene = useCallback(
     (sceneId: string, patch: Partial<Scene>) => {
-      commitProject((prev) => ({
-        ...prev,
-        scenes: prev.scenes.map((s) => {
+      let switchedToTamil = false;
+      commitProject((prev) => {
+        const nextScenes = prev.scenes.map((s) => {
           if (s.id !== sceneId) return s;
           const updated: Scene = { ...s, ...patch };
           if (patch.narration !== undefined && patch.narration !== s.narration) {
@@ -550,10 +573,24 @@ export default function App() {
             updated.wordTimings = estimateWordTimings(updated.narration, updated.durationSec);
           }
           return updated;
-        }),
-      }));
+        });
+        const next: Project = { ...prev, scenes: nextScenes };
+        if (
+          patch.narration !== undefined &&
+          detectTamilContent(patch.narration) &&
+          !prev.voice.startsWith('ta-')
+        ) {
+          next.voiceLocaleFilter = 'ta';
+          next.voice = DEFAULT_TAMIL_VOICE;
+          switchedToTamil = true;
+        }
+        return next;
+      });
+      if (switchedToTamil) {
+        void fetchVoices('ta');
+      }
     },
-    [commitProject],
+    [commitProject, fetchVoices],
   );
 
   const handleAddScene = useCallback(() => {
@@ -736,12 +773,21 @@ export default function App() {
         const cached = getCachedStoryboard(cacheKey);
         if (cached && Array.isArray(cached.scenes) && cached.scenes.length > 0) {
           const cachedScenes = cached.scenes as Scene[];
+          const needsTamil = shouldUseTamilVoice({
+            topic: project.topic,
+            rawScript: project.rawScript,
+            scenes: cachedScenes,
+          });
           setProject((prev) => ({
             ...prev,
             title: cached.title || prev.title,
             aspectRatio: effectiveAspectRatio,
+            ...(needsTamil && !prev.voice.startsWith('ta-')
+              ? { voiceLocaleFilter: 'ta', voice: DEFAULT_TAMIL_VOICE }
+              : {}),
             scenes: cachedScenes,
           }));
+          if (needsTamil) void fetchVoices('ta');
           setSelectedSceneId(cachedScenes[0].id);
           setCurrentTimeSec(0);
           showNoticeToast(
@@ -767,6 +813,8 @@ export default function App() {
         error?: string;
         title?: string;
         aspectRatio?: '16:9' | '9:16';
+        detectedLanguage?: 'ta' | 'en';
+        recommendedVoice?: string;
         provider?: 'ollama' | 'ollama-cloud' | 'gemini' | 'offline';
         model?: string;
         usedFallback?: boolean;
@@ -778,6 +826,13 @@ export default function App() {
       if (!data.scenes || data.scenes.length === 0) throw new Error('No scenes returned.');
 
       const resolvedAspectRatio = data.aspectRatio || effectiveAspectRatio;
+      const needsTamil =
+        data.detectedLanguage === 'ta' ||
+        shouldUseTamilVoice({
+          topic: project.topic,
+          rawScript: project.rawScript,
+          scenes: data.scenes,
+        });
 
       if (routerSettings.enableCache && data.provider && data.model) {
         setCachedStoryboard({
@@ -795,13 +850,21 @@ export default function App() {
         ...prev,
         title: data.title || prev.title,
         aspectRatio: resolvedAspectRatio,
+        ...(needsTamil && !prev.voice.startsWith('ta-')
+          ? {
+              voiceLocaleFilter: 'ta',
+              voice: data.recommendedVoice || DEFAULT_TAMIL_VOICE,
+            }
+          : {}),
         scenes: data.scenes!,
       }));
+      if (needsTamil) void fetchVoices('ta');
       setSelectedSceneId(data.scenes[0].id);
       setCurrentTimeSec(0);
 
       const extras = [
         resolvedAspectRatio !== project.aspectRatio ? `switched to ${resolvedAspectRatio}` : '',
+        needsTamil ? 'Tamil voice selected' : '',
         data.latencyMs ? `${(data.latencyMs / 1000).toFixed(1)}s` : '',
         data.usedFallback ? 'fallback used' : '',
         data.repairedJson ? 'JSON repaired' : '',
@@ -816,7 +879,7 @@ export default function App() {
     } finally {
       setIsGeneratingStoryboard(false);
     }
-  }, [project.topic, project.rawScript, project.aspectRatio, project.targetDurationSec, project.selectedCastIds, routerSettings]);
+  }, [project.topic, project.rawScript, project.aspectRatio, project.targetDurationSec, project.selectedCastIds, routerSettings, fetchVoices]);
 
   const handleRegenerateScene = useCallback(
     async (sceneId: string) => {
@@ -1213,24 +1276,167 @@ export default function App() {
       setActiveTab('studio');
       setIsPlaying(false);
       setRenderError(null);
-
-      const voicedCount = project.scenes.filter((s) => Boolean(s.audioFilename || s.audioUrl)).length;
-      if (project.scenes.length > 0 && voicedCount === 0 && !project.allowSilent) {
-        const msg = `No voiceover audio generated (0/${project.scenes.length} scenes voiced). Click "Generate Voiceover" first, or check "Silent / No Voice" to export without narration.`;
-        setRenderError(msg);
-        showErrorToast(msg);
-        document.getElementById('export-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        return;
-      }
+      setTtsError(null);
 
       const controller = new AbortController();
       renderAbortRef.current = controller;
 
+      let projectForRender: Project = project;
+      const unvoicedScenes = project.scenes.filter(
+        (s) => s.narration.trim().length > 0 && !s.audioFilename && !s.audioUrl,
+      );
+
       try {
+        // Automatically generate missing voiceover before rendering unless Silent / No Voice is checked
+        if (!project.allowSilent && unvoicedScenes.length > 0) {
+          const needsTamil = shouldUseTamilVoice(project);
+          const effectiveVoice =
+            needsTamil && !project.voice.startsWith('ta-') ? DEFAULT_TAMIL_VOICE : project.voice;
+          const effectiveLocale = needsTamil ? 'ta' : project.voiceLocaleFilter;
+          if (needsTamil && !project.voice.startsWith('ta-')) {
+            setProject((prev) => ({
+              ...prev,
+              voiceLocaleFilter: 'ta',
+              voice: effectiveVoice,
+            }));
+            void fetchVoices('ta');
+          }
+
+          setIsSynthesizingTts(true);
+          const updatedScenes = [...project.scenes];
+          const totalToVoice = unvoicedScenes.length;
+
+          try {
+            for (let i = 0; i < totalToVoice; i++) {
+              if (controller.signal.aborted) {
+                setRenderJob({
+                  id: `tts-cancel-${Date.now()}`,
+                  mode,
+                  phase: 'cancelled',
+                  currentFrame: 0,
+                  totalFrames: Math.max(1, project.scenes.length),
+                  percent: 0,
+                  message: 'Render cancelled.',
+                });
+                return;
+              }
+
+              const targetScene = unvoicedScenes[i];
+              const progressMsg = `Generating voiceover ${i + 1}/${totalToVoice}...`;
+              const pct = Math.max(2, Math.round((i / totalToVoice) * 14));
+              setTtsNotice(progressMsg);
+              setRenderJob({
+                id: `tts-prep-${Date.now()}`,
+                mode,
+                phase: 'uploading',
+                currentFrame: i,
+                totalFrames: totalToVoice,
+                percent: pct,
+                message: progressMsg,
+              });
+
+              const ttsRes = await fetch('/api/tts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify({
+                  scenes: [targetScene],
+                  voice: effectiveVoice,
+                  rate: project.speechRate,
+                  pitch: project.speechPitch || '+0Hz',
+                }),
+              });
+              const ttsData = (await ttsRes.json().catch(() => ({}))) as {
+                error?: string;
+                results?: Array<{
+                  sceneId: string;
+                  audioUrl: string;
+                  audioFilename: string;
+                  durationSec: number;
+                  wordTimings: Scene['wordTimings'];
+                }>;
+              };
+              if (!ttsRes.ok || !ttsData.results?.[0]) {
+                throw new Error(
+                  ttsData.error || `Voiceover failed on scene ${i + 1}/${totalToVoice}.`,
+                );
+              }
+
+              const synthesized = ttsData.results[0];
+              const idx = updatedScenes.findIndex((s) => s.id === targetScene.id);
+              if (idx >= 0) {
+                updatedScenes[idx] = {
+                  ...updatedScenes[idx],
+                  audioUrl: synthesized.audioUrl,
+                  audioFilename: synthesized.audioFilename,
+                  durationSec: synthesized.durationSec,
+                  wordTimings: synthesized.wordTimings,
+                };
+              }
+              setProject((prev) => ({
+                ...prev,
+                voice: effectiveVoice,
+                ...(effectiveLocale ? { voiceLocaleFilter: effectiveLocale } : {}),
+                scenes: prev.scenes.map((s) =>
+                  s.id === targetScene.id
+                    ? {
+                        ...s,
+                        audioUrl: synthesized.audioUrl,
+                        audioFilename: synthesized.audioFilename,
+                        durationSec: synthesized.durationSec,
+                        wordTimings: synthesized.wordTimings,
+                      }
+                    : s,
+                ),
+              }));
+            }
+          } catch (ttsErr) {
+            if (controller.signal.aborted) {
+              setRenderJob({
+                id: `tts-cancel-${Date.now()}`,
+                mode,
+                phase: 'cancelled',
+                currentFrame: 0,
+                totalFrames: 1,
+                percent: 0,
+                message: 'Render cancelled.',
+              });
+              return;
+            }
+            const rawReason = ttsErr instanceof Error ? ttsErr.message : 'Voiceover synthesis failed.';
+            const fullMsg = `Auto-voiceover failed: ${rawReason} Retry in a few seconds or check your voice/network settings.`;
+            setTtsError(fullMsg);
+            setRenderError(fullMsg);
+            showErrorToast(fullMsg);
+            setRenderJob({
+              id: `tts-err-${Date.now()}`,
+              mode,
+              phase: 'error',
+              currentFrame: 0,
+              totalFrames: totalToVoice,
+              percent: 0,
+              error: fullMsg,
+              message: 'Voiceover failed.',
+            });
+            return;
+          } finally {
+            setIsSynthesizingTts(false);
+          }
+
+          setTtsNotice(`Generated voiceover for ${totalToVoice}/${totalToVoice} scene(s) (${effectiveVoice}).`);
+          projectForRender = {
+            ...project,
+            voice: effectiveVoice,
+            ...(effectiveLocale ? { voiceLocaleFilter: effectiveLocale } : {}),
+            scenes: updatedScenes,
+          };
+        }
+
+        const renderTotalDuration = getTotalDuration(projectForRender.scenes);
         const finalStatus = await runLocalRender({
-          project,
+          project: projectForRender,
           mode,
-          totalDurationSec: totalDuration,
+          totalDurationSec: renderTotalDuration,
           signal: controller.signal,
           onProgress: (status) => setRenderJob(status),
         });
@@ -1240,6 +1446,7 @@ export default function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Render failed.';
         setRenderError(msg);
+        showErrorToast(msg);
         setRenderJob((prev) =>
           prev ? { ...prev, phase: 'error', error: msg, message: 'Render failed.' } : null,
         );
@@ -1247,7 +1454,7 @@ export default function App() {
         renderAbortRef.current = null;
       }
     },
-    [project, totalDuration, fetchOutputs],
+    [project, fetchOutputs, fetchVoices],
   );
 
   const handleCancelRender = useCallback(() => {

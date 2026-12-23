@@ -145,7 +145,7 @@
             "type": "string",
             "enum": [
               "neutral", "happy", "surprised", "focused", "concerned",
-              "nod", "laugh", "eyebrow_raise", "shrug", "hit_recoil", "shocked", "cry", "angry"
+              "nod", "laugh", "eyebrow_raise", "shrug", "hit_recoil", "shocked", "cry", "angry", "slap", "punch"
             ]
           },
           "camera": {

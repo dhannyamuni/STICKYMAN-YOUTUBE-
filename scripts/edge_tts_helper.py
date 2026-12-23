@@ -83,7 +83,10 @@ async def synthesize(text: str, voice: str, rate: str, out_mp3: str) -> dict:
                     pass
             if attempt >= MAX_ATTEMPTS:
                 break
-            await asyncio.sleep(0.8 * attempt)
+            msg = str(exc)
+            is_rate_limit = "429" in msg or "rate" in msg.lower()
+            delay_sec = min(12.0, 2.0 * (2 ** (attempt - 1))) if is_rate_limit else 1.0 * attempt
+            await asyncio.sleep(delay_sec)
     raise RuntimeError(f"edge-tts failed for voice '{voice}' after {MAX_ATTEMPTS} attempts: {last_exc}")
 
 

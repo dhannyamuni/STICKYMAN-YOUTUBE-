@@ -30,6 +30,35 @@ export function detectRequestedAspectRatio(text: string): AspectRatio | null {
   return null;
 }
 
+export const TAMIL_SCRIPT_RE = /[\u0B80-\u0BFF]/;
+export const DEFAULT_TAMIL_VOICE = 'ta-IN-ValluvarNeural';
+
+/**
+ * Returns true when text contains Tamil Unicode script (U+0B80–U+0BFF)
+ * or explicitly asks for Tamil / Kongu Tamil dialogue.
+ */
+export function detectTamilContent(text: string): boolean {
+  if (!text) return false;
+  if (TAMIL_SCRIPT_RE.test(text)) return true;
+  return /\b(?:kongu\s+|madurai\s+|chennai\s+|spoken\s+)?tamil\b|\btamil\s+(?:script|dialogue|narration|short|comedy|skit)\b/i.test(
+    text,
+  );
+}
+
+/**
+ * Checks whether a project's script, topic, or scenes require Tamil TTS voiceover.
+ */
+export function shouldUseTamilVoice(
+  project: Pick<Project, 'topic' | 'rawScript' | 'scenes'>,
+): boolean {
+  if (detectTamilContent(`${project.topic || ''}\n${project.rawScript || ''}`)) {
+    return true;
+  }
+  return project.scenes.some(
+    (s) => TAMIL_SCRIPT_RE.test(s.narration || '') || TAMIL_SCRIPT_RE.test(s.headlineOverlay || ''),
+  );
+}
+
 export const VISUAL_STYLES: Array<{
   id: VisualStyle;
   label: string;
@@ -575,12 +604,15 @@ export const EDGE_TTS_VOICES: Array<{ id: string; label: string; locale: string 
   { id: 'en-AU-WilliamNeural', label: 'William (Australian)', locale: 'en-AU' },
   { id: 'en-IN-PrabhatNeural', label: 'Prabhat (Indian Male)', locale: 'en-IN' },
   { id: 'en-IN-NeerjaNeural', label: 'Neerja (Indian Female)', locale: 'en-IN' },
+  { id: 'ta-IN-ValluvarNeural', label: 'Valluvar (Tamil Male)', locale: 'ta-IN' },
+  { id: 'ta-IN-PallaviNeural', label: 'Pallavi (Tamil Female)', locale: 'ta-IN' },
 ];
 
 export const SPEECH_RATES = ['-20%', '-10%', '+0%', '+10%', '+20%', '+30%'];
 
 export const VOICE_LOCALE_FILTERS: Array<{ id: string; label: string }> = [
   { id: 'en', label: 'English' },
+  { id: 'ta', label: 'Tamil' },
   { id: 'all', label: 'All Languages' },
   { id: 'es', label: 'Spanish' },
   { id: 'fr', label: 'French' },

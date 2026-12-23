@@ -22,7 +22,9 @@ export type SkitListenerReaction =
   | 'hit_recoil'
   | 'shocked'
   | 'cry'
-  | 'angry';
+  | 'angry'
+  | 'slap'
+  | 'punch';
 
 export interface SkitTextCue {
   kind: SkitTextCueKind;
