@@ -92,6 +92,16 @@ export function sanitizeRouterSettings(raw: unknown): RouterSettings {
   };
 }
 
+export function getGeminiStoryboardModel(): string {
+  const configured = (process.env.GEMINI_STORYBOARD_MODEL || '').trim();
+  return configured && VALID_MODEL_ID_RE.test(configured) ? configured : 'gemini-3.5-flash-lite';
+}
+
+export function getGeminiFallbackModel(): string {
+  const configured = (process.env.GEMINI_FALLBACK_MODEL || '').trim();
+  return configured && VALID_MODEL_ID_RE.test(configured) ? configured : 'gemini-4-hydrogen';
+}
+
 export function resolveTaskModel(settings: RouterSettings, task: TaskKey): ModelConfig {
   if (settings.mode === 'offline') {
     return { provider: 'offline', model: 'rule-based-parser' };
@@ -105,7 +115,10 @@ export function resolveTaskModel(settings: RouterSettings, task: TaskKey): Model
       : { provider: 'ollama', model: process.env.OLLAMA_MODEL || 'qwen2.5:3b-instruct' };
   }
   if (settings.mode === 'gemini' && (chosen.provider === 'ollama' || chosen.provider === 'ollama-cloud')) {
-    return { provider: 'gemini', model: task === 'storyboard' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen' };
+    return {
+      provider: 'gemini',
+      model: task === 'storyboard' ? getGeminiStoryboardModel() : getGeminiFallbackModel(),
+    };
   }
   return chosen;
 }
@@ -133,7 +146,7 @@ export function buildCandidateChain(settings: RouterSettings, task: TaskKey): Mo
     if (primary.provider === 'gemini') {
       pushUnique({ provider: 'ollama', model: process.env.OLLAMA_MODEL || 'qwen2.5:3b-instruct' });
     } else if (isGeminiConfigured()) {
-      pushUnique({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+      pushUnique({ provider: 'gemini', model: getGeminiStoryboardModel() });
     }
   }
 

@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "id": "kongu-text-slam",
+    "title": "சம்பளம் வந்த அன்று 3 விதிகள்!",
+    "template": "text-slam",
+    "language": "ta-IN",
+    "dialect": "Kongu Tamil",
+    "tags": ["tamilshorts", "kongutamil", "textslam", "money", "comedy"],
+    "description": "Fast punchy Kongu Tamil text-slam countdown of 3 hilarious payday realities."
+  },
+  "format": {
+    "aspectRatio": "9:16",
+    "fps": 30,
+    "maxDurationSec": 28,
+    "captionStyle": "word-highlight",
+    "harfbuzzFont": "Noto Sans Tamil"
+  },
+  "stage": {
+    "background": "sunset_cliff.png",
+    "renderMode": "village-cast",
+    "bgm": { "track": null, "volume": 0.16, "duckingDb": -14 },
+    "overlay": {
+      "hookBanner": "சம்பள நாள் 3 விதிகள்",
+      "positionY": 270,
+      "captionY": 1390,
+      "rightEdgeX": 900
+    }
+  },
+  "cast": [
+    {
+      "id": "host",
+      "characterId": "gelato-seller",
+      "label": "அறிவிப்பு",
+      "mark": "center",
+      "flipX": false,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "+12%",
+        "pitch": "+2Hz",
+        "actingStyle": "Rapid punchy comedy countdown"
+      }
+    }
+  ],
+  "beats": [
+    {
+      "id": "t1",
+      "speaker": "host",
+      "line": "முதல் விதி: சம்பள மெசேஜ் வந்த ஒரு நிமிடத்தில் வாடகை ஆட்டோமெட்டிக்கா காணாம போகும்!",
+      "captionText": "விதி 1: ஒரு நிமிடத்தில் வாடகை காலி!",
+      "actingNote": "Snap fingers dramatically",
+      "expression": "surprised",
+      "pose": "pointing",
+      "camera": { "shot": "punch_in", "focus": "host", "shake": true },
+      "pauseBeforeMs": 60,
+      "pauseAfterMs": 140,
+      "sfx": "pop",
+      "text": [
+        { "kind": "counter", "value": "01 / 03", "atWord": "முதல்", "durationMs": 700, "y": 380 },
+        { "kind": "slam", "value": "RENT GONE!", "atWord": "காணாம", "durationMs": 850, "y": 500 }
+      ]
+    },
+    {
+      "id": "t2",
+      "speaker": "host",
+      "line": "இரண்டாவது விதி: அன்னைக்கு மட்டும் மட்டன் பிரியாணி முக்கியம்னு மனசு சொல்லும்!",
+      "captionText": "விதி 2: இன்னைக்கு மட்டும் பிரியாணி!",
+      "actingNote": "Drooling happy grin",
+      "expression": "happy",
+      "pose": "happy",
+      "camera": { "shot": "medium", "focus": "host" },
+      "pauseBeforeMs": 60,
+      "pauseAfterMs": 140,
+      "sfx": "chime",
+      "text": [
+        { "kind": "counter", "value": "02 / 03", "atWord": "இரண்டாவது", "durationMs": 700, "y": 380 },
+        { "kind": "label", "value": "பிரியாணி!", "atWord": "பிரியாணி", "durationMs": 850, "y": 500 }
+      ]
+    },
+    {
+      "id": "t3",
+      "speaker": "host",
+      "line": "மூணாவது விதி: பேலன்ஸ் பார்த்தா நூத்து இருபது ரூபாய் — திரும்பவும் புரோட்டா தான்!",
+      "captionText": "விதி 3: பேலன்ஸ் ₹120! புரோட்டா தான்!",
+      "actingNote": "Mock crying laugh",
+      "expression": "concerned",
+      "pose": "celebrating",
+      "camera": { "shot": "close_up", "focus": "host", "shake": true },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 280,
+      "sfx": "whoosh",
+      "text": [
+        { "kind": "counter", "value": "03 / 03", "atWord": "மூணாவது", "durationMs": 700, "y": 380 },
+        { "kind": "stamp", "value": "₹120 LEFT", "atWord": "நூத்து", "durationMs": 1000, "y": 500 }
+      ]
+    }
+  ]
+}

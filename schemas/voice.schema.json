@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stickman-video-director.local/schemas/voice.schema.json",
+  "title": "Stickman Voice Pack Specification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "skitId", "sampleRate", "channels", "lines"],
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "skitId": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{2,64}$" },
+    "sampleRate": { "type": "integer", "enum": [16000, 22050, 24000, 44100, 48000] },
+    "channels": { "type": "integer", "enum": [1, 2] },
+    "generatedAt": { "type": "string" },
+    "lines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "beatId",
+          "speaker",
+          "cacheKey",
+          "audioPath",
+          "durationMs",
+          "leadTrimMs",
+          "tailTrimMs",
+          "words",
+          "mouthEnvelope"
+        ],
+        "properties": {
+          "beatId": { "type": "string" },
+          "speaker": { "type": "string" },
+          "provider": { "type": "string", "enum": ["edge-tts", "gemini-tts"] },
+          "voiceId": { "type": "string" },
+          "cacheKey": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "audioPath": { "type": "string" },
+          "cached": { "type": "boolean" },
+          "durationMs": { "type": "integer", "minimum": 0 },
+          "leadTrimMs": { "type": "integer", "minimum": 0 },
+          "tailTrimMs": { "type": "integer", "minimum": 0 },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["word", "startMs", "endMs"],
+              "properties": {
+                "word": { "type": "string" },
+                "startMs": { "type": "integer", "minimum": 0 },
+                "endMs": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
+          "mouthEnvelope": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tMs", "state", "amp"],
+              "properties": {
+                "tMs": { "type": "integer", "minimum": 0 },
+                "state": { "type": "string", "enum": ["closed", "smile", "talk_o", "talk_wide"] },
+                "amp": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

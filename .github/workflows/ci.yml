@@ -8,7 +8,7 @@ on:
 
 jobs:
   verify:
-    name: Lint, Build, Python Syntax & QA Smoke Checks
+    name: Lint, Test, Build, Python Syntax & QA Smoke Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -45,8 +45,17 @@ jobs:
       - name: Validate Python scripts syntax
         run: python3 -m py_compile scripts/edge_tts_helper.py scripts/render-harfbuzz-overlay.py
 
-      - name: Type-check
+      - name: Type-check & ESLint
         run: bun run lint
+
+      - name: Unit tests
+        run: bun run test
+
+      - name: Validate starter skit templates
+        run: |
+          for f in templates/*.json; do
+            bun run check "$f"
+          done
 
       - name: Production build
         run: bun run build

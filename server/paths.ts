@@ -12,6 +12,8 @@ export const OUTPUTS_DIR = path.resolve(ROOT_DIR, 'outputs');
 export const TEMP_RENDER_DIR = path.resolve(ROOT_DIR, 'tmp-renders');
 export const TEMP_TTS_DIR = path.resolve(TEMP_RENDER_DIR, 'tts');
 export const SCRIPTS_DIR = path.resolve(ROOT_DIR, 'scripts');
+export const SCHEMAS_DIR = path.resolve(ROOT_DIR, 'schemas');
+export const TEMPLATES_DIR = path.resolve(ROOT_DIR, 'templates');
 
 export function ensureStudioDirectories(): void {
   for (const dir of [

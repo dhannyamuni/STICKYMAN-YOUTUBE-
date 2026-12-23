@@ -266,7 +266,7 @@ export async function validateYoutubeMp4(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`YouTube MP4 decode check failed: ${msg}`);
+    throw new Error(`YouTube MP4 decode check failed: ${msg}`, { cause: err });
   }
 
   let parsedFps = expected.fps;

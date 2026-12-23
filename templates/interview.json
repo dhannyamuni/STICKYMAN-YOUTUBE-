@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "id": "kongu-street-interview",
+    "title": "வார இறுதி சம்பள நேர்காணல்!",
+    "template": "interview",
+    "language": "ta-IN",
+    "dialect": "Kongu Tamil",
+    "tags": ["tamilshorts", "kongutamil", "interview", "salary", "comedy"],
+    "description": "Quick street interview format in Kongu Tamil asking an elder the secret to saving salary."
+  },
+  "format": {
+    "aspectRatio": "9:16",
+    "fps": 30,
+    "maxDurationSec": 35,
+    "captionStyle": "dark-pill",
+    "harfbuzzFont": "Noto Sans Tamil"
+  },
+  "stage": {
+    "background": "coastal_alley.png",
+    "renderMode": "village-cast",
+    "bgm": { "track": null, "volume": 0.14, "duckingDb": -14 },
+    "overlay": {
+      "hookBanner": "சேமிப்பு ரகசியம்?!",
+      "positionY": 270,
+      "captionY": 1390,
+      "rightEdgeX": 900
+    }
+  },
+  "cast": [
+    {
+      "id": "reporter",
+      "characterId": "school-kid",
+      "label": "கேள்வி",
+      "mark": "left",
+      "flipX": false,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-PallaviNeural",
+        "rate": "+10%",
+        "pitch": "+4Hz",
+        "actingStyle": "Energetic street mic interviewer"
+      }
+    },
+    {
+      "id": "periyavar",
+      "characterId": "village-elder",
+      "label": "பெரியவர்",
+      "mark": "right",
+      "flipX": true,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "-4%",
+        "pitch": "-10Hz",
+        "actingStyle": "Calm deadpan Kongu elder"
+      }
+    }
+  ],
+  "beats": [
+    {
+      "id": "i1",
+      "speaker": "reporter",
+      "line": "தாத்தா, சம்பளம் வந்த மூணாவது நாளே காலி ஆகுதே — என்ன பண்ணலாம்?",
+      "captionText": "சம்பளம் மூணாவது நாளே காலி! என்ன பண்ணலாம்?",
+      "actingNote": "Holds mic eagerly",
+      "expression": "surprised",
+      "pose": "pointing",
+      "listenerReaction": "nod",
+      "camera": { "shot": "two_shot", "focus": "reporter" },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 160,
+      "sfx": "pop",
+      "text": [{ "kind": "label", "value": "DAY 3: ₹0", "atWord": "காலி", "durationMs": 900, "y": 400 }]
+    },
+    {
+      "id": "i2",
+      "speaker": "periyavar",
+      "line": "முதல் ரெண்டு நாள் எங்க போச்சுன்னு முதல்ல யோசி தம்பி!",
+      "captionText": "முதல் ரெண்டு நாள் எங்க போச்சுன்னு யோசி!",
+      "actingNote": "Dry look over glasses",
+      "expression": "focused",
+      "pose": "explaining",
+      "listenerReaction": "surprised",
+      "camera": { "shot": "close_up", "focus": "periyavar" },
+      "pauseBeforeMs": 120,
+      "pauseAfterMs": 220,
+      "sfx": "chime"
+    },
+    {
+      "id": "i3",
+      "speaker": "reporter",
+      "line": "ரெண்டும் ஸ்விக்கி, ஜொமேட்டோ, ஒரு ப்ரூட் ஜூஸ் தான் தாத்தா!",
+      "captionText": "ஸ்விக்கி, ஜொமேட்டோ, ஒரு ஜூஸ் தான்!",
+      "actingNote": "Shy guilty laugh",
+      "expression": "concerned",
+      "pose": "thinking",
+      "listenerReaction": "eyebrow_raise",
+      "camera": { "shot": "medium", "focus": "reporter" },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 150,
+      "sfx": "whoosh"
+    },
+    {
+      "id": "i4",
+      "speaker": "periyavar",
+      "line": "அப்ப அடுத்த மாசம் டெலிவரி பாய் கிட்டயே சம்பளத்தை அனுப்பிடு — உனக்கும் அலைய தேவையில்லை!",
+      "captionText": "டெலிவரி பாய் கிட்டயே சம்பளத்தை அனுப்பிடு!",
+      "actingNote": "Cheeky punchline",
+      "expression": "happy",
+      "pose": "celebrating",
+      "listenerReaction": "laugh",
+      "camera": { "shot": "punch_in", "focus": "periyavar", "shake": true },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 320,
+      "sfx": "pop",
+      "text": [{ "kind": "stamp", "value": "AUTO-PAY!", "atWord": "அனுப்பிடு", "durationMs": 950, "y": 460 }]
+    }
+  ]
+}

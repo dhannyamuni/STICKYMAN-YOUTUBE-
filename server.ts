@@ -27,8 +27,10 @@ import {
 } from './server/characters.ts';
 import { runDoctorChecks } from './server/doctor.ts';
 import { discoverAllModels, pingSelectedModels } from './server/llm/router.ts';
-import { generateStoryboard, regenerateSingleScene } from './server/storyboard.ts';
+import { generateSkitFromPremise, generateStoryboard, regenerateSingleScene } from './server/storyboard.ts';
+import { getHeadlessJob, queueHeadlessRenderJob } from './server/jobs.ts';
 import {
+  computeVoiceCacheKey,
   getAvailableEdgeVoices,
   synthesizeScenesWithEdgeTts,
   synthesizeVoicePreview,
@@ -49,6 +51,12 @@ import {
   getProjectClipsDir,
   getVideoProviderInfo,
 } from './server/videoProviders.ts';
+import {
+  type SkitDocument,
+  type SkitTemplateId,
+  type VoiceDocument,
+  validateSkitDocument,
+} from './src/shared/skit.ts';
 import type { LocalAudioAsset } from './src/shared/types.ts';
 
 ensureStudioDirectories();
@@ -662,8 +670,179 @@ app.post('/api/ai-video/assemble', async (req, res) => {
 });
 
 // ── /outputs Library ─────────────────────────────────────────────────────────
+// ── Headless Skit & Job Queue API (n8n) ──────────────────────────────────────
+app.post('/api/skits/validate', async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      skit?: unknown;
+      premise?: string;
+      template?: SkitTemplateId;
+      aspectRatio?: '9:16' | '16:9';
+      language?: string;
+      dialect?: string;
+      voice?: VoiceDocument | null;
+      routerSettings?: Record<string, unknown>;
+    };
+
+    const validCharacterIds = new Set(getCharacterLibrary().characters.map((c) => c.id));
+
+    if (body.skit !== undefined) {
+      const candidate = body.skit as Partial<SkitDocument>;
+      const cachedKeys = new Set<string>();
+      const skitId = candidate?.meta?.id ? sanitizeFilename(candidate.meta.id) : '';
+      const voiceDir = skitId ? path.join(OUTPUTS_DIR, skitId, 'voice') : '';
+      if (candidate?.cast && candidate?.beats && voiceDir && fs.existsSync(voiceDir)) {
+        const castMap = new Map(candidate.cast.map((c) => [c.id, c]));
+        for (const beat of candidate.beats) {
+          const m = castMap.get(beat.speaker);
+          const key = computeVoiceCacheKey({
+            provider: m?.voice?.provider === 'gemini-tts' ? 'gemini-tts' : 'edge-tts',
+            voiceId: m?.voice?.voiceId || 'ta-IN-ValluvarNeural',
+            rate: m?.voice?.rate || '+0%',
+            pitch: m?.voice?.pitch || '+0Hz',
+            actingNote: beat.actingNote || m?.voice?.actingStyle || '',
+            line: beat.line || '',
+          });
+          if (fs.existsSync(path.join(voiceDir, `${key}.wav`))) cachedKeys.add(key);
+        }
+      }
+
+      const voiceJsonPath = skitId ? path.join(OUTPUTS_DIR, skitId, 'voice.json') : '';
+      let existingVoicePack: VoiceDocument | null = body.voice || null;
+      if (!existingVoicePack && voiceJsonPath && fs.existsSync(voiceJsonPath)) {
+        try {
+          existingVoicePack = JSON.parse(fs.readFileSync(voiceJsonPath, 'utf8')) as VoiceDocument;
+        } catch {
+          existingVoicePack = null;
+        }
+      }
+
+      const report = validateSkitDocument(body.skit, validCharacterIds, {
+        voice: existingVoicePack,
+        cachedKeys,
+      });
+      res.status(report.ok ? 200 : 422).json({
+        ok: report.ok,
+        skit: body.skit,
+        report,
+        errors: report.errors,
+        warnings: report.warnings,
+        linesNeedingTts: report.linesNeedingTts,
+      });
+      return;
+    }
+
+    if (typeof body.premise === 'string' && body.premise.trim()) {
+      const generated = await generateSkitFromPremise({
+        premise: body.premise.trim(),
+        template: body.template,
+        aspectRatio: body.aspectRatio,
+        language: body.language,
+        dialect: body.dialect,
+        routerSettings: body.routerSettings,
+      });
+      res.status(generated.report.ok ? 200 : 422).json({
+        ok: generated.report.ok,
+        skit: generated.skit,
+        report: generated.report,
+        errors: generated.report.errors,
+        warnings: generated.report.warnings,
+        linesNeedingTts: generated.report.linesNeedingTts,
+        provider: generated.provider,
+        model: generated.model,
+        repaired: generated.repaired,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Provide either "skit" JSON or "premise" text.' });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Skit validation failed.' });
+  }
+});
+
+app.post('/api/jobs/render', (req, res) => {
+  try {
+    const body = (req.body || {}) as { skit?: SkitDocument; voice?: VoiceDocument | null };
+    if (!body.skit || typeof body.skit !== 'object') {
+      res.status(400).json({ error: 'Missing "skit" object in request body.' });
+      return;
+    }
+    const job = queueHeadlessRenderJob({ skit: body.skit, voice: body.voice || null });
+    res.status(202).json({ jobId: job.jobId, status: job.status });
+  } catch (err) {
+    res.status(422).json({ error: err instanceof Error ? err.message : 'Unable to queue render job.' });
+  }
+});
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = getHeadlessJob(req.params.id);
+  if (!job) {
+    res.status(404).json({ error: 'Render job not found.' });
+    return;
+  }
+  res.json({
+    jobId: job.jobId,
+    status: job.status,
+    progress: job.progress,
+    message: job.message,
+    outputs: job.outputs,
+    ...(job.error ? { error: job.error } : {}),
+  });
+});
+
 app.get('/api/outputs', (_req, res) => {
   res.json({ outputs: listOutputs() });
+});
+
+app.get('/api/outputs/:skitId/files/:filename', (req, res) => {
+  const safeSkitId = sanitizeFilename(req.params.skitId);
+  const skitDir = safeResolveInside(OUTPUTS_DIR, safeSkitId);
+  if (!skitDir) {
+    res.status(400).json({ error: 'Invalid skit id.' });
+    return;
+  }
+  const filePath = safeResolveInside(skitDir, req.params.filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Skit output file not found.' });
+    return;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const mime =
+    ext === '.mp4'
+      ? 'video/mp4'
+      : ext === '.png'
+        ? 'image/png'
+        : ext === '.srt'
+          ? 'application/x-subrip; charset=utf-8'
+          : ext === '.json'
+            ? 'application/json; charset=utf-8'
+            : 'text/vtt; charset=utf-8';
+  if (ext === '.mp4') {
+    const stat = fs.statSync(filePath);
+    if (stat.size <= 0) {
+      res.status(500).json({ error: 'Output MP4 file is empty or corrupted.' });
+      return;
+    }
+    sendFileWithRange(req, res, filePath, mime, {
+      downloadFilename: req.params.filename,
+      cacheControl: 'no-store',
+    });
+    return;
+  }
+  const stat = fs.statSync(filePath);
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Length', String(stat.size));
+  res.setHeader('Cache-Control', 'no-store');
+  if (ext === '.srt' || ext === '.vtt') {
+    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(req.params.filename)}"`);
+  }
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (err) => {
+    if (!res.headersSent) res.status(500).json({ error: 'Failed to read file.' });
+    else res.destroy(err);
+  });
+  stream.pipe(res);
 });
 
 app.get('/api/outputs/:projectSlug/clips/:filename', (req, res) => {
@@ -695,8 +874,8 @@ app.get('/api/outputs/:filename', (req, res) => {
         : ext === '.json'
           ? 'application/json; charset=utf-8'
           : 'text/vtt; charset=utf-8';
+  const stat = fs.statSync(filePath);
   if (ext === '.mp4') {
-    const stat = fs.statSync(filePath);
     if (stat.size <= 0) {
       res.status(500).json({ error: 'Output MP4 file is empty or corrupted.' });
       return;
@@ -707,6 +886,8 @@ app.get('/api/outputs/:filename', (req, res) => {
     });
   } else {
     res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Cache-Control', 'no-store');
     if (ext !== '.json') {
       res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(req.params.filename)}"`);
     }

@@ -1,0 +1,121 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "id": "kongu-tea-exchange",
+    "title": "டீ கடை AI பிளான்!",
+    "template": "exchange",
+    "language": "ta-IN",
+    "dialect": "Kongu Tamil",
+    "tags": ["tamilshorts", "kongutamil", "comedy", "teakadai", "stickman"],
+    "description": "Kongu Tamil two-character comedy exchange at the village fountain square about starting an AI tea shop."
+  },
+  "format": {
+    "aspectRatio": "9:16",
+    "fps": 30,
+    "maxDurationSec": 35,
+    "captionStyle": "dark-pill",
+    "harfbuzzFont": "Noto Sans Tamil"
+  },
+  "stage": {
+    "background": "fountain_square.png",
+    "renderMode": "village-cast",
+    "bgm": { "track": null, "volume": 0.16, "duckingDb": -14 },
+    "overlay": {
+      "hookBanner": "AI டீ கடை?!",
+      "positionY": 280,
+      "captionY": 1380,
+      "rightEdgeX": 900
+    }
+  },
+  "cast": [
+    {
+      "id": "senthil",
+      "characterId": "messenger",
+      "label": "செந்தில்",
+      "mark": "left",
+      "flipX": false,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "+8%",
+        "pitch": "+2Hz",
+        "actingStyle": "Excited Kongu startup dreamer"
+      }
+    },
+    {
+      "id": "murugan",
+      "characterId": "baker",
+      "label": "முருகன்",
+      "mark": "right",
+      "flipX": true,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "+0%",
+        "pitch": "-8Hz",
+        "actingStyle": "Sarcastic practical tea-master"
+      }
+    }
+  ],
+  "beats": [
+    {
+      "id": "b1",
+      "speaker": "senthil",
+      "line": "ஏண்ணே, நம்ம ஊருல AI டீ கடை போட்டா என்னண்ணே? ரோபோவே இஞ்சி தட்டி ஊத்தும்!",
+      "captionText": "நம்ம ஊருல AI டீ கடை போட்டா என்னண்ணே?",
+      "actingNote": "Big grin, gesturing wildly",
+      "expression": "happy",
+      "pose": "pointing",
+      "listenerReaction": "eyebrow_raise",
+      "camera": { "shot": "wide", "focus": "senthil" },
+      "pauseBeforeMs": 120,
+      "pauseAfterMs": 180,
+      "sfx": "pop",
+      "text": [{ "kind": "slam", "value": "AI டீ கடை!", "atWord": "AI", "durationMs": 900, "y": 420 }]
+    },
+    {
+      "id": "b2",
+      "speaker": "murugan",
+      "line": "ஆமாடா, கரண்டு போனதும் ரோபோ வந்து 'சார்ஜ் போடுண்ணே'னு கையேந்தி நிக்கும்!",
+      "captionText": "கரண்டு போனா ரோபோ கையேந்தி நிக்கும்!",
+      "actingNote": "Deadpan sarcasm, wiping counter",
+      "expression": "concerned",
+      "pose": "explaining",
+      "listenerReaction": "surprised",
+      "camera": { "shot": "ots", "focus": "murugan" },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 220,
+      "sfx": "whoosh",
+      "text": [{ "kind": "stamp", "value": "NO CHARGE!", "atWord": "கரண்டு", "durationMs": 850, "y": 460 }]
+    },
+    {
+      "id": "b3",
+      "speaker": "senthil",
+      "line": "அதுக்கு தான் சோலார் வச்சிருவேண்ணே! ஆனா பாஸ்வேர்டு கேட்டா தான் டீ!",
+      "captionText": "பாஸ்வேர்டு கேட்டா தான் டீ!",
+      "actingNote": "Smug clever idea",
+      "expression": "focused",
+      "pose": "thinking",
+      "listenerReaction": "neutral",
+      "camera": { "shot": "medium", "focus": "senthil" },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 180,
+      "sfx": "chime"
+    },
+    {
+      "id": "b4",
+      "speaker": "murugan",
+      "line": "இப்பவே 'பாக்கி எவ்வளவு'னு கேட்டா ஓடுறானுங்க, பாஸ்வேர்டு கேட்டா கடை இழுத்து மூட வேண்டியதுதான்!",
+      "captionText": "பாஸ்வேர்டு கேட்டா கடை மூட வேண்டியதுதான்!",
+      "actingNote": "Explosive punchline",
+      "expression": "happy",
+      "pose": "celebrating",
+      "listenerReaction": "laugh",
+      "camera": { "shot": "punch_in", "focus": "murugan", "shake": true },
+      "pauseBeforeMs": 90,
+      "pauseAfterMs": 320,
+      "sfx": "pop",
+      "text": [{ "kind": "slam", "value": "கடை க்ளோஸ்!", "atWord": "மூட", "durationMs": 1000, "y": 440 }]
+    }
+  ]
+}

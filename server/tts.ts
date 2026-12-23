@@ -1,13 +1,23 @@
 import { execFile } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
+import { GoogleGenAI } from '@google/genai';
 import { EdgeTTS } from 'node-edge-tts';
 import type { Scene, WordTiming } from '../src/shared/types.ts';
 import { estimateWordTimings } from '../src/shared/subtitles.ts';
+import {
+  buildMouthEnvelopeFromPcm,
+  type MouthEnvelopeSample,
+  type SkitDocument,
+  type VoiceDocument,
+  type VoiceLine,
+  type VoiceWord,
+} from '../src/shared/skit.ts';
 import { findPythonBinary } from './doctor.ts';
 import { getCharacterLibrary } from './characters.ts';
-import { sanitizeFilename, SCRIPTS_DIR, TEMP_TTS_DIR } from './paths.ts';
+import { OUTPUTS_DIR, sanitizeFilename, SCRIPTS_DIR, TEMP_TTS_DIR } from './paths.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -198,7 +208,7 @@ async function synthesizeViaNodeEdgeTts(params: {
       const msg = err instanceof Error ? err.message : String(err);
       const isTransient = TRANSIENT_TTS_ERROR_RE.test(msg);
       if (!isTransient || attempt === maxAttempts) {
-        throw new Error(formatTtsErrorMessage(err, params.voice, attempt));
+        throw new Error(formatTtsErrorMessage(err, params.voice, attempt), { cause: err });
       }
       const delayMs = 700 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250);
       console.warn(
@@ -421,8 +431,8 @@ export async function synthesizeScenesWithEdgeTts(params: {
       await sleep(350);
     }
 
-    let wordTimings: WordTiming[] = [];
-    let rawDurationSec = 0;
+    let wordTimings: WordTiming[];
+    let rawDurationSec: number;
 
     try {
       const nodeRes = await synthesizeViaNodeEdgeTts({
@@ -440,7 +450,7 @@ export async function synthesizeScenesWithEdgeTts(params: {
       const pythonFound = await findPythonBinary();
       if (!pythonFound) {
         const msg = nodeErr instanceof Error ? nodeErr.message : String(nodeErr);
-        throw new Error(`Microsoft Edge TTS synthesis failed on scene ${i + 1}: ${msg}`);
+        throw new Error(`Microsoft Edge TTS synthesis failed on scene ${i + 1}: ${msg}`, { cause: nodeErr });
       }
       const pyRes = await runPythonHelper(
         { text, voice: sceneVoice, rate: safeRate, outMp3 },
@@ -450,6 +460,7 @@ export async function synthesizeScenesWithEdgeTts(params: {
         const nodeMsg = nodeErr instanceof Error ? nodeErr.message : String(nodeErr);
         throw new Error(
           `Microsoft Edge TTS failed on scene ${i + 1} (${nodeMsg}). Python fallback also unavailable: ${pyRes.error || 'not installed'}.`,
+          { cause: nodeErr },
         );
       }
       wordTimings = pyRes.wordTimings || [];
@@ -481,4 +492,401 @@ export async function synthesizeScenesWithEdgeTts(params: {
   }
 
   return { engine: engineUsed, results };
+}
+
+// ── Decoupled Skit Voice Pack (SHA-256 Cache + Lip-Sync Envelope) ────────────
+
+// Module-scope client for Gemini TTS (v1beta required for gemini-3.8-flash-lite-tts)
+let cachedAudioAi: GoogleGenAI | null = null;
+function getAudioAiClient(): GoogleGenAI | null {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return null;
+  if (!cachedAudioAi) {
+    cachedAudioAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAi;
+}
+
+export function computeVoiceCacheKey(params: {
+  provider: 'edge-tts' | 'gemini-tts';
+  voiceId: string;
+  rate?: string;
+  pitch?: string;
+  actingNote?: string;
+  line: string;
+}): string {
+  const payload = [
+    params.provider,
+    params.voiceId.trim(),
+    (params.rate || '+0%').trim(),
+    (params.pitch || '+0Hz').trim(),
+    (params.actingNote || '').trim(),
+    params.line.trim(),
+  ].join('|');
+  return crypto.createHash('sha256').update(payload, 'utf-8').digest('hex');
+}
+
+async function synthesizeViaGeminiTts(params: {
+  text: string;
+  voiceId: string;
+  language: string;
+  actingNote?: string;
+  outWav: string;
+}): Promise<{ durationSec: number; wordTimings: WordTiming[] }> {
+  const client = getAudioAiClient();
+  if (!client) {
+    throw new Error('GEMINI_API_KEY is not configured for gemini-tts slot.');
+  }
+
+  const request = {
+    model: 'gemini-3.8-flash-lite-tts',
+    input: [
+      {
+        type: 'text',
+        text: params.text,
+        ...(params.actingNote
+          ? {
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style: params.actingNote,
+                },
+              ],
+            }
+          : {}),
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [
+        {
+          language: params.language || 'ta-IN',
+          voice: params.voiceId || 'Kore',
+        },
+      ],
+    },
+    store: false,
+  };
+
+  const interaction = (await client.interactions.create(
+    request as unknown as Parameters<typeof client.interactions.create>[0],
+  )) as unknown as { output_audio?: { data?: string } };
+
+  const b64 = interaction.output_audio?.data;
+  if (!b64) {
+    throw new Error('Gemini TTS returned empty audio data.');
+  }
+  const wavBuf = Buffer.from(b64, 'base64');
+  if (wavBuf.length < MIN_VALID_MP3_BYTES) {
+    throw new Error(`Gemini TTS returned unexpectedly small WAV payload (${wavBuf.length} bytes).`);
+  }
+  const tmpWav = `${params.outWav}.tmp`;
+  fs.writeFileSync(tmpWav, wavBuf);
+  fs.renameSync(tmpWav, params.outWav);
+
+  const probed = await probeAudioDuration(params.outWav);
+  const durationSec = probed ?? Math.max(1.2, params.text.split(/\s+/).length * 0.42);
+  return {
+    durationSec,
+    wordTimings: estimateWordTimings(params.text, durationSec),
+  };
+}
+
+async function trimSilenceAndMeasure(
+  inputPath: string,
+  outputPath: string,
+): Promise<{ durationMs: number; leadTrimMs: number; tailTrimMs: number }> {
+  const beforeSec = (await probeAudioDuration(inputPath)) ?? 0;
+  const tmpTrim = `${outputPath}.trim.wav`;
+  try {
+    // Detect leading/trailing silence conservatively to avoid clipping soft Tamil consonants
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-y',
+        '-v',
+        'error',
+        '-i',
+        inputPath,
+        '-af',
+        'silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04,areverse,silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.06,areverse',
+        '-ar',
+        '24000',
+        '-ac',
+        '1',
+        '-c:a',
+        'pcm_s16le',
+        tmpTrim,
+      ],
+      { timeout: 15000, windowsHide: true },
+    );
+
+    const afterSec = (await probeAudioDuration(tmpTrim)) ?? 0;
+    if (afterSec >= 0.35 && fs.existsSync(tmpTrim) && fs.statSync(tmpTrim).size > 256) {
+      // Measure approximate lead trim by running start-only trim
+      const tmpLead = `${outputPath}.lead.wav`;
+      let leadTrimMs = 0;
+      try {
+        await execFileAsync(
+          'ffmpeg',
+          [
+            '-y',
+            '-v',
+            'error',
+            '-i',
+            inputPath,
+            '-af',
+            'silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04',
+            '-ar',
+            '24000',
+            '-ac',
+            '1',
+            '-c:a',
+            'pcm_s16le',
+            tmpLead,
+          ],
+          { timeout: 10000, windowsHide: true },
+        );
+        const leadAfter = (await probeAudioDuration(tmpLead)) ?? beforeSec;
+        leadTrimMs = Math.max(0, Math.round((beforeSec - leadAfter) * 1000));
+      } catch {
+        leadTrimMs = 0;
+      } finally {
+        removeFileQuietly(tmpLead);
+      }
+
+      fs.renameSync(tmpTrim, outputPath);
+      const totalTrimMs = Math.max(0, Math.round((beforeSec - afterSec) * 1000));
+      const tailTrimMs = Math.max(0, totalTrimMs - leadTrimMs);
+      return {
+        durationMs: Math.max(300, Math.round(afterSec * 1000)),
+        leadTrimMs,
+        tailTrimMs,
+      };
+    }
+  } catch {
+    // Fall back to keeping untrimmed audio if silenceremove fails
+  } finally {
+    removeFileQuietly(tmpTrim);
+  }
+
+  // Fallback: copy/transcode raw audio to 24kHz mono WAV
+  await execFileAsync(
+    'ffmpeg',
+    ['-y', '-v', 'error', '-i', inputPath, '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', outputPath],
+    { timeout: 15000, windowsHide: true },
+  );
+  const finalSec = (await probeAudioDuration(outputPath)) ?? beforeSec;
+  return {
+    durationMs: Math.max(300, Math.round(finalSec * 1000)),
+    leadTrimMs: 0,
+    tailTrimMs: 0,
+  };
+}
+
+async function extractMouthEnvelope(audioPath: string): Promise<MouthEnvelopeSample[]> {
+  const sampleRate = 24000;
+  try {
+    const { stdout } = await execFileAsync(
+      'ffmpeg',
+      ['-v', 'error', '-i', audioPath, '-f', 's16le', '-ac', '1', '-ar', String(sampleRate), 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 20 * 1024 * 1024, timeout: 15000, windowsHide: true },
+    );
+    const buf = stdout as unknown as Buffer;
+    const alignedLen = buf.length - (buf.length % 2);
+    if (alignedLen <= 0) return [{ tMs: 0, state: 'closed', amp: 0 }];
+    const pcm16 = new Int16Array(buf.buffer, buf.byteOffset, alignedLen / 2);
+    return buildMouthEnvelopeFromPcm(pcm16, sampleRate, 40);
+  } catch {
+    return [{ tMs: 0, state: 'closed', amp: 0 }];
+  }
+}
+
+export async function synthesizeSkitVoicePack(
+  skit: SkitDocument,
+  options?: { forceRefresh?: boolean; skipSynthesisIfMissing?: boolean },
+): Promise<{ voice: VoiceDocument; voiceJsonPath: string; synthesizedCount: number; cachedCount: number }> {
+  const safeSkitId = sanitizeFilename(skit.meta.id);
+  const skitOutDir = path.join(OUTPUTS_DIR, safeSkitId);
+  const voiceDir = path.join(skitOutDir, 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+
+  const voiceJsonPath = path.join(skitOutDir, 'voice.json');
+  const existingVoice: VoiceDocument | null = fs.existsSync(voiceJsonPath)
+    ? (JSON.parse(fs.readFileSync(voiceJsonPath, 'utf-8')) as VoiceDocument)
+    : null;
+  const existingByKey = new Map<string, VoiceLine>(
+    (existingVoice?.lines || []).map((l) => [l.cacheKey, l]),
+  );
+
+  const castMap = new Map(skit.cast.map((c) => [c.id, c]));
+  const lines: VoiceLine[] = [];
+  let synthesizedCount = 0;
+  let cachedCount = 0;
+
+  for (let i = 0; i < skit.beats.length; i++) {
+    const beat = skit.beats[i];
+    const castMember = castMap.get(beat.speaker);
+    const provider: 'edge-tts' | 'gemini-tts' =
+      castMember?.voice.provider === 'gemini-tts' ? 'gemini-tts' : 'edge-tts';
+    const voiceId =
+      castMember?.voice.voiceId ||
+      (skit.meta.language.toLowerCase().startsWith('ta') ? 'ta-IN-ValluvarNeural' : getDefaultEdgeVoice());
+    const rate = castMember?.voice.rate || '+0%';
+    const pitch = castMember?.voice.pitch || '+0Hz';
+    const actingNote = beat.actingNote || castMember?.voice.actingStyle || '';
+
+    const cacheKey = computeVoiceCacheKey({
+      provider,
+      voiceId,
+      rate,
+      pitch,
+      actingNote,
+      line: beat.line,
+    });
+
+    const cachedWav = path.join(voiceDir, `${cacheKey}.wav`);
+    const cachedRelPath = path.relative(process.cwd(), cachedWav).replace(/\\/g, '/');
+
+    if (!options?.forceRefresh && fs.existsSync(cachedWav) && fs.statSync(cachedWav).size > 256) {
+      const prior = existingByKey.get(cacheKey);
+      const probed = await probeAudioDuration(cachedWav);
+      const durationMs = prior?.durationMs ?? Math.max(300, Math.round((probed ?? 1.5) * 1000));
+      const mouthEnvelope =
+        prior?.mouthEnvelope && prior.mouthEnvelope.length > 0
+          ? prior.mouthEnvelope
+          : await extractMouthEnvelope(cachedWav);
+      const words: VoiceWord[] =
+        prior?.words && prior.words.length > 0
+          ? prior.words
+          : estimateWordTimings(beat.line, durationMs / 1000).map((w) => ({
+              word: w.word,
+              startMs: Math.round(w.startSec * 1000),
+              endMs: Math.round(w.endSec * 1000),
+            }));
+
+      lines.push({
+        beatId: beat.id,
+        speaker: beat.speaker,
+        provider,
+        voiceId,
+        cacheKey,
+        audioPath: cachedRelPath,
+        cached: true,
+        durationMs,
+        leadTrimMs: prior?.leadTrimMs ?? 0,
+        tailTrimMs: prior?.tailTrimMs ?? 0,
+        words,
+        mouthEnvelope,
+      });
+      cachedCount++;
+      continue;
+    }
+
+    if (options?.skipSynthesisIfMissing) {
+      continue;
+    }
+
+    if (i > 0 && synthesizedCount > 0) {
+      await sleep(300);
+    }
+
+    const rawTempPath = path.join(voiceDir, `${cacheKey}.raw.${provider === 'gemini-tts' ? 'wav' : 'mp3'}`);
+    let wordTimings: WordTiming[];
+    const activeProvider: 'edge-tts' | 'gemini-tts' = provider;
+
+    try {
+      if (provider === 'gemini-tts') {
+        const gemRes = await synthesizeViaGeminiTts({
+          text: beat.line,
+          voiceId,
+          language: skit.meta.language,
+          actingNote,
+          outWav: rawTempPath,
+        });
+        wordTimings = gemRes.wordTimings;
+      } else {
+        try {
+          const nodeRes = await synthesizeViaNodeEdgeTts({
+            text: beat.line,
+            voice: VALID_VOICE_RE.test(voiceId) ? voiceId : 'ta-IN-ValluvarNeural',
+            rate: VALID_RATE_RE.test(rate) ? rate : '+0%',
+            pitch: normalizePitch(pitch),
+            outMp3: rawTempPath,
+          });
+          wordTimings = nodeRes.wordTimings;
+        } catch (nodeErr) {
+          const pythonFound = await findPythonBinary();
+          if (!pythonFound) throw nodeErr;
+          const pyRes = await runPythonHelper(
+            {
+              text: beat.line,
+              voice: VALID_VOICE_RE.test(voiceId) ? voiceId : 'ta-IN-ValluvarNeural',
+              rate: VALID_RATE_RE.test(rate) ? rate : '+0%',
+              outMp3: rawTempPath,
+            },
+            pythonFound.cmd,
+          );
+          if (!pyRes.ok) {
+            throw new Error(
+              `Edge TTS failed (${nodeErr instanceof Error ? nodeErr.message : String(nodeErr)}); Python fallback failed (${pyRes.error || 'unavailable'}).`,
+              { cause: nodeErr },
+            );
+          }
+          wordTimings = pyRes.wordTimings || [];
+        }
+      }
+
+      const trimmed = await trimSilenceAndMeasure(rawTempPath, cachedWav);
+      const mouthEnvelope = await extractMouthEnvelope(cachedWav);
+      const finalTimings =
+        wordTimings.length > 0 ? wordTimings : estimateWordTimings(beat.line, trimmed.durationMs / 1000);
+      const words: VoiceWord[] = finalTimings.map((w) => ({
+        word: w.word,
+        startMs: Math.max(0, Math.round(w.startSec * 1000) - trimmed.leadTrimMs),
+        endMs: Math.max(40, Math.min(trimmed.durationMs, Math.round(w.endSec * 1000) - trimmed.leadTrimMs)),
+      }));
+
+      lines.push({
+        beatId: beat.id,
+        speaker: beat.speaker,
+        provider: activeProvider,
+        voiceId,
+        cacheKey,
+        audioPath: cachedRelPath,
+        cached: false,
+        durationMs: trimmed.durationMs,
+        leadTrimMs: trimmed.leadTrimMs,
+        tailTrimMs: trimmed.tailTrimMs,
+        words,
+        mouthEnvelope,
+      });
+      synthesizedCount++;
+    } finally {
+      removeFileQuietly(rawTempPath);
+    }
+  }
+
+  const voiceDoc: VoiceDocument = {
+    schemaVersion: 1,
+    skitId: skit.meta.id,
+    sampleRate: 24000,
+    channels: 1,
+    generatedAt: new Date().toISOString(),
+    lines,
+  };
+
+  const tmpVoiceJson = `${voiceJsonPath}.tmp`;
+  fs.writeFileSync(tmpVoiceJson, JSON.stringify(voiceDoc, null, 2), 'utf-8');
+  fs.renameSync(tmpVoiceJson, voiceJsonPath);
+
+  return { voice: voiceDoc, voiceJsonPath, synthesizedCount, cachedCount };
 }

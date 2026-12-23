@@ -134,7 +134,7 @@ export async function runDoctorChecks(): Promise<DoctorReport> {
     }
   }
 
-  let nodeEdgeTtsReady = false;
+  let nodeEdgeTtsReady: boolean;
   try {
     await import('node-edge-tts');
     nodeEdgeTtsReady = true;

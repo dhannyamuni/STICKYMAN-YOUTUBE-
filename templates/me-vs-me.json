@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "id": "kongu-me-vs-me",
+    "title": "நாளைக்கு ஜிம் போறேன்!",
+    "template": "me-vs-me",
+    "language": "ta-IN",
+    "dialect": "Kongu Tamil",
+    "tags": ["tamilshorts", "kongutamil", "mevsme", "gym", "relatable"],
+    "description": "Kongu Tamil inner-monologue battle between morning motivation and bed comfort."
+  },
+  "format": {
+    "aspectRatio": "9:16",
+    "fps": 30,
+    "maxDurationSec": 30,
+    "captionStyle": "dark-pill",
+    "harfbuzzFont": "Noto Sans Tamil"
+  },
+  "stage": {
+    "background": "cottage_gate.png",
+    "renderMode": "village-cast",
+    "bgm": { "track": null, "volume": 0.14, "duckingDb": -14 },
+    "overlay": {
+      "hookBanner": "காலை 6 மணி சண்டை",
+      "positionY": 270,
+      "captionY": 1390,
+      "rightEdgeX": 900
+    }
+  },
+  "cast": [
+    {
+      "id": "me_gym",
+      "characterId": "captain",
+      "label": "நான் (ராத்திரி)",
+      "mark": "left",
+      "flipX": false,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "+8%",
+        "pitch": "+4Hz",
+        "actingStyle": "Overconfident night-time planner"
+      }
+    },
+    {
+      "id": "me_sleep",
+      "characterId": "captain",
+      "label": "நான் (காலைல)",
+      "mark": "right",
+      "flipX": true,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-ValluvarNeural",
+        "rate": "-6%",
+        "pitch": "-8Hz",
+        "actingStyle": "Sleepy rebel making excuses"
+      }
+    }
+  ],
+  "beats": [
+    {
+      "id": "m1",
+      "speaker": "me_gym",
+      "line": "நாளைக்கு காலைல ஆறு மணிக்கு எழுந்து ஓடிடுவேன்! சிக்ஸ் பேக் கன்ஃபார்ம்!",
+      "captionText": "நாளைக்கு 6 மணிக்கு ஜிம்! கன்ஃபார்ம்!",
+      "actingNote": "Heroic chest-puff pose",
+      "expression": "focused",
+      "pose": "celebrating",
+      "listenerReaction": "shrug",
+      "camera": { "shot": "medium", "focus": "me_gym" },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 140,
+      "sfx": "whoosh",
+      "text": [{ "kind": "counter", "value": "ALARM: 6:00 AM", "atWord": "ஆறு", "durationMs": 900, "y": 410 }]
+    },
+    {
+      "id": "m2",
+      "speaker": "me_sleep",
+      "line": "சிக்ஸ் பேக் எதுக்குடா? குளிர் காத்து நல்லா இருக்கு, போர்வையை இழுத்து போடு!",
+      "captionText": "குளிர் காத்து நல்லா இருக்கு, தூங்கு!",
+      "actingNote": "Half-asleep wave off",
+      "expression": "happy",
+      "pose": "idle",
+      "listenerReaction": "surprised",
+      "camera": { "shot": "close_up", "focus": "me_sleep" },
+      "pauseBeforeMs": 140,
+      "pauseAfterMs": 200,
+      "sfx": "pop"
+    },
+    {
+      "id": "m3",
+      "speaker": "me_gym",
+      "line": "டேய்! ஒழுக்கமா எந்திரிச்சு ஜிம் போகணும்!",
+      "captionText": "டேய்! ஒழுக்கமா ஜிம் போகணும்!",
+      "actingNote": "Dramatic point",
+      "expression": "concerned",
+      "pose": "angry",
+      "listenerReaction": "neutral",
+      "camera": { "shot": "ots", "focus": "me_gym" },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 140,
+      "sfx": "whoosh"
+    },
+    {
+      "id": "m4",
+      "speaker": "me_sleep",
+      "line": "ஜிம்ல இருக்கவங்க கூட இன்னைக்கு திங்கட்கிழமைன்னு லீவு போட்டுருப்பாங்க! ஸ்னூஸ் அமுக்கு!",
+      "captionText": "திங்கட்கிழமை லீவு! ஸ்னூஸ் அமுக்கு!",
+      "actingNote": "Confident excuse",
+      "expression": "happy",
+      "pose": "pointing",
+      "listenerReaction": "laugh",
+      "camera": { "shot": "punch_in", "focus": "me_sleep", "shake": true },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 300,
+      "sfx": "pop",
+      "text": [{ "kind": "stamp", "value": "SNOOZED!", "atWord": "ஸ்னூஸ்", "durationMs": 950, "y": 460 }]
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "id": "kongu-pov-monologue",
+    "title": "சொந்தக்காரங்க கேள்வி மழை!",
+    "template": "pov-monologue",
+    "language": "ta-IN",
+    "dialect": "Kongu Tamil",
+    "tags": ["tamilshorts", "kongutamil", "pov", "family", "comedy"],
+    "description": "Kongu Tamil POV monologue surviving wedding questions from village relatives."
+  },
+  "format": {
+    "aspectRatio": "9:16",
+    "fps": 30,
+    "maxDurationSec": 30,
+    "captionStyle": "dark-pill",
+    "harfbuzzFont": "Noto Sans Tamil"
+  },
+  "stage": {
+    "background": "seaside_cliff_road.png",
+    "renderMode": "village-cast",
+    "bgm": { "track": null, "volume": 0.14, "duckingDb": -14 },
+    "overlay": {
+      "pov": "POV: கல்யாண பந்திக்கு போய் மாட்டிகிட்டப்போ",
+      "hookBanner": "POV: பந்தி",
+      "positionY": 260,
+      "captionY": 1390,
+      "rightEdgeX": 900
+    }
+  },
+  "cast": [
+    {
+      "id": "hero",
+      "characterId": "florist",
+      "label": "நான்",
+      "mark": "center",
+      "flipX": false,
+      "voice": {
+        "provider": "edge-tts",
+        "voiceId": "ta-IN-PallaviNeural",
+        "rate": "+6%",
+        "pitch": "+2Hz",
+        "actingStyle": "Exasperated friendly storytelling"
+      }
+    }
+  ],
+  "beats": [
+    {
+      "id": "p1",
+      "speaker": "hero",
+      "line": "சோறு தின்னலாம்னு அமைதியா உக்காந்தேன் — உடனே சித்தி வந்துட்டாங்க 'என்னப்பா அடுத்து?'னு!",
+      "captionText": "சோறு தின்ன உக்காந்தா உடனே கேள்வி!",
+      "actingNote": "Looks around nervously",
+      "expression": "surprised",
+      "pose": "shocked",
+      "camera": { "shot": "medium", "focus": "hero" },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 160,
+      "sfx": "pop",
+      "text": [{ "kind": "label", "value": "ALERT: சித்தி", "atWord": "சித்தி", "durationMs": 850, "y": 420 }]
+    },
+    {
+      "id": "p2",
+      "speaker": "hero",
+      "line": "சம்பளம் கேட்டா புன்னகைக்கணும், கல்யாணம் கேட்டா பாயாசம் குடிக்கணும் — இதுதான் விதி!",
+      "captionText": "கேள்வி வந்தா பாயாசம் குடிக்கணும்!",
+      "actingNote": "Philosophical nod",
+      "expression": "focused",
+      "pose": "explaining",
+      "camera": { "shot": "close_up", "focus": "hero" },
+      "pauseBeforeMs": 100,
+      "pauseAfterMs": 180,
+      "sfx": "chime"
+    },
+    {
+      "id": "p3",
+      "speaker": "hero",
+      "line": "கடைசில 'பசும்பால் மாட்டுக்கு போயிட்டு வர்றேன்'னு சொல்லி கிளம்பிட்டேன்!",
+      "captionText": "மாட்டுக்கு போறேன்னு எஸ்கேப் ஆகிட்டேன்!",
+      "actingNote": "Cheeky sprint gesture",
+      "expression": "happy",
+      "pose": "running",
+      "camera": { "shot": "punch_in", "focus": "hero", "shake": true },
+      "pauseBeforeMs": 80,
+      "pauseAfterMs": 300,
+      "sfx": "whoosh",
+      "text": [{ "kind": "slam", "value": "ESCAPED!", "atWord": "கிளம்பிட்டேன்", "durationMs": 950, "y": 450 }]
+    }
+  ]
+}

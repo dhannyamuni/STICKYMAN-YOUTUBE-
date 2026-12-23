@@ -1,9 +1,19 @@
+import fs from 'fs';
+import path from 'path';
 import type {
   AspectRatio,
   Scene,
   VillageCharacter,
 } from '../src/shared/types.ts';
+import {
+  type SkitCheckReport,
+  type SkitDocument,
+  type SkitTemplateId,
+  VALID_TEMPLATES,
+  validateSkitDocument,
+} from '../src/shared/skit.ts';
 import { getCharacterLibrary } from './characters.ts';
+import { TEMPLATES_DIR } from './paths.ts';
 import {
   buildJsonRepairPrompt,
   estimateTokensAndCost,
@@ -18,14 +28,23 @@ import {
 } from '../src/lib/llm/index.ts';
 import type { LlmProviderId, RouterSettings } from '../src/lib/llm/types.ts';
 import { callGeminiInteraction, isGeminiConfigured } from './llm/gemini.ts';
-import { resolveTaskModel, runWithFallback, sanitizeRouterSettings } from './llm/router.ts';
+import {
+  getGeminiStoryboardModel,
+  resolveTaskModel,
+  runWithFallback,
+  sanitizeRouterSettings,
+} from './llm/router.ts';
 
 function buildSystemPrompt(
   aspectRatio: AspectRatio,
   targetDurationSec: number,
   activeCast: VillageCharacter[],
+  template?: SkitTemplateId,
 ): string {
   const idealScenes = targetDurationSec <= 30 ? '4 to 6' : targetDurationSec <= 60 ? '7 to 10' : '12 to 18';
+  const templateHint = template
+    ? `\nUse the "${template}" comedy skit structure for pacing, beat rhythm, and punchline timing.\n`
+    : '';
   const castBlock =
     activeCast.length > 0
       ? `\nAvailable story cast (use exact IDs in "characters" and "dialogue.speakerId"):\n${activeCast
@@ -34,7 +53,7 @@ function buildSystemPrompt(
       : '';
   return `You are a storyboard director for a Studio Ghibli-inspired coastal Mediterranean village stickman video engine.
 Break the user's topic or script into ${idealScenes} timed scenes (~5 seconds each) totaling approximately ${targetDurationSec} seconds for a ${aspectRatio} video.
-${castBlock}
+${templateHint}${castBlock}
 Return STRICT JSON matching this exact shape (no markdown fences, no extra commentary):
 {
   "title": "Short video title",
@@ -106,6 +125,7 @@ export async function generateStoryboard(params: {
   targetDurationSec: number;
   ollamaModel?: string;
   selectedCastIds?: string[];
+  template?: SkitTemplateId;
   routerSettings?: Partial<RouterSettings>;
 }): Promise<{
   provider: LlmProviderId;
@@ -163,7 +183,12 @@ export async function generateStoryboard(params: {
     };
   }
 
-  const systemPrompt = buildSystemPrompt(params.aspectRatio, params.targetDurationSec, activeCast);
+  const systemPrompt = buildSystemPrompt(
+    params.aspectRatio,
+    params.targetDurationSec,
+    activeCast,
+    params.template,
+  );
   const userPrompt = params.script.trim()
     ? `Topic: ${params.topic || 'Coastal Village Story'}\n\nScript to convert into scenes:\n${params.script.trim()}`
     : `Topic: ${params.topic.trim()}`;
@@ -231,7 +256,7 @@ export async function generateStoryboard(params: {
       console.warn(`[storyboard] Repair failed (${validationError}). Falling back to Gemini API...`);
       const geminiModel = settings.fallbackModel.provider === 'gemini'
         ? settings.fallbackModel.model
-        : 'gemini-3.5-flash-lite';
+        : getGeminiStoryboardModel();
       try {
         const gemRes = await callGeminiInteraction({
           model: geminiModel,
@@ -255,7 +280,7 @@ export async function generateStoryboard(params: {
         validationError = '';
       } catch (gemErr) {
         const gemMsg = gemErr instanceof Error ? gemErr.message : String(gemErr);
-        throw new Error(`${validationError}; Gemini fallback failed: ${gemMsg}`);
+        throw new Error(`${validationError}; Gemini fallback failed: ${gemMsg}`, { cause: gemErr });
       }
     }
 
@@ -391,7 +416,7 @@ export async function regenerateSingleScene(params: {
     if (sceneErr && call.provider !== 'gemini' && isGeminiConfigured()) {
       const geminiModel = settings.fallbackModel.provider === 'gemini'
         ? settings.fallbackModel.model
-        : 'gemini-3.5-flash-lite';
+        : getGeminiStoryboardModel();
       const gemRes = await callGeminiInteraction({
         model: geminiModel,
         systemPrompt,
@@ -445,4 +470,139 @@ export async function regenerateSingleScene(params: {
     }
     throw err;
   }
+}
+
+export function loadSkitTemplate(templateId: SkitTemplateId): SkitDocument {
+  const safeId: SkitTemplateId = VALID_TEMPLATES.has(templateId) ? templateId : 'exchange';
+  const filePath = path.join(TEMPLATES_DIR, `${safeId}.json`);
+  return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as SkitDocument;
+}
+
+export async function generateSkitFromPremise(params: {
+  premise: string;
+  template?: SkitTemplateId;
+  aspectRatio?: AspectRatio;
+  language?: string;
+  dialect?: string;
+  routerSettings?: Partial<RouterSettings>;
+}): Promise<{
+  skit: SkitDocument;
+  report: SkitCheckReport;
+  provider: LlmProviderId;
+  model: string;
+  repaired: boolean;
+}> {
+  const templateId: SkitTemplateId =
+    params.template && VALID_TEMPLATES.has(params.template) ? params.template : 'exchange';
+  const baseTemplate = loadSkitTemplate(templateId);
+  const library = getCharacterLibrary().characters;
+  const validCharacterIds = new Set(library.map((c) => c.id));
+  const settings = sanitizeRouterSettings(params.routerSettings);
+
+  const fallbackSkit: SkitDocument = {
+    ...baseTemplate,
+    meta: {
+      ...baseTemplate.meta,
+      id: `${templateId}-${Date.now().toString(36)}`,
+      title: params.premise.trim().slice(0, 60) || baseTemplate.meta.title,
+      language: params.language || baseTemplate.meta.language,
+      dialect: params.dialect || baseTemplate.meta.dialect,
+    },
+    format: {
+      ...baseTemplate.format,
+      aspectRatio: params.aspectRatio || baseTemplate.format.aspectRatio,
+    },
+  };
+
+  if (settings.mode === 'offline') {
+    return {
+      skit: fallbackSkit,
+      report: validateSkitDocument(fallbackSkit, validCharacterIds),
+      provider: 'offline',
+      model: 'template-fallback',
+      repaired: false,
+    };
+  }
+
+  const systemPrompt = `You are a comedy writer creating a validated skit.json (schemaVersion 1) for a ${fallbackSkit.format.aspectRatio} ${fallbackSkit.meta.dialect} (${fallbackSkit.meta.language}) YouTube Short.
+Use the "${templateId}" comedy template structure. Keep each captionText within 2 short lines for HarfBuzz Tamil rendering.
+Allowed characterId values: ${Array.from(validCharacterIds).join(', ')}.
+Use 9:16 safe areas: overlay.positionY >= 220, overlay.captionY <= 1520, overlay.rightEdgeX <= 920.
+Return STRICT JSON matching the exact schemaVersion 1 shape of the reference template (no markdown fences).`;
+
+  const userPrompt = `Premise: ${params.premise.trim()}\n\nReference template JSON:\n${JSON.stringify(fallbackSkit, null, 2)}`;
+
+  let candidate: unknown;
+  let provider: LlmProviderId;
+  let model: string;
+  let repaired = false;
+
+  try {
+    const call = await runWithFallback({
+      settings,
+      task: 'storyboard',
+      systemPrompt,
+      userPrompt,
+      jsonMode: true,
+    });
+    provider = call.provider;
+    model = call.model;
+    let check: SkitCheckReport;
+    try {
+      candidate = extractJsonObject(call.text);
+      check = validateSkitDocument(candidate, validCharacterIds);
+    } catch (err) {
+      check = {
+        ok: false,
+        skitId: fallbackSkit.meta.id,
+        estimatedDurationSec: 0,
+        maxDurationSec: fallbackSkit.format.maxDurationSec,
+        errors: [
+          {
+            level: 'error',
+            code: 'JSON_PARSE',
+            message: err instanceof Error ? err.message : 'Invalid JSON syntax.',
+          },
+        ],
+        warnings: [],
+        linesNeedingTts: [],
+      };
+    }
+
+    if (!check.ok) {
+      const errorList = check.errors.map((e) => `${e.code}: ${e.message}`).join('; ');
+      const repairCall = await runWithFallback({
+        settings,
+        task: 'storyboard',
+        systemPrompt: 'Repair the skit.json so it passes every validation rule. Return ONLY valid JSON.',
+        userPrompt: `Validation errors:\n${errorList}\n\nOriginal JSON:\n${call.text}`,
+        jsonMode: true,
+      });
+      candidate = extractJsonObject(repairCall.text);
+      check = validateSkitDocument(candidate, validCharacterIds);
+      provider = repairCall.provider;
+      model = repairCall.model;
+      repaired = true;
+    }
+
+    if (check.ok) {
+      return {
+        skit: candidate as SkitDocument,
+        report: check,
+        provider,
+        model,
+        repaired,
+      };
+    }
+  } catch {
+    // Fall through to validated starter template
+  }
+
+  return {
+    skit: fallbackSkit,
+    report: validateSkitDocument(fallbackSkit, validCharacterIds),
+    provider: 'offline',
+    model: 'template-fallback',
+    repaired,
+  };
 }
