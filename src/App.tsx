@@ -12,6 +12,7 @@ import {
   buildProjectFromTemplate,
   createDefaultProject,
   createScene,
+  detectRequestedAspectRatio,
   splitScriptToScenes,
   type NicheTemplate,
 } from './shared/presets.ts';
@@ -43,7 +44,7 @@ import { RendersView } from './components/RendersView.tsx';
 import { SetupView } from './components/SetupView.tsx';
 import { CharacterLibraryDrawer } from './components/CharacterLibraryDrawer.tsx';
 import { ModelOptimizerDrawer } from './components/ModelOptimizerDrawer.tsx';
-import { ErrorToast } from './components/ErrorToast.tsx';
+import { ErrorToast, showErrorToast, showNoticeToast } from './components/ErrorToast.tsx';
 import {
   buildStoryboardCacheKey,
   clearStoryboardCache,
@@ -112,7 +113,6 @@ export default function App() {
 
   const [isGeneratingStoryboard, setIsGeneratingStoryboard] = useState(false);
   const [storyboardError, setStoryboardError] = useState<string | null>(null);
-  const [storyboardNotice, setStoryboardNotice] = useState<string | null>(null);
 
   const [isSynthesizingTts, setIsSynthesizingTts] = useState(false);
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
@@ -364,7 +364,7 @@ export default function App() {
 
   const handleClearStoryboardCache = useCallback(() => {
     clearStoryboardCache();
-    setStoryboardNotice('Cleared local storyboard cache.');
+    showNoticeToast('Cleared local storyboard cache.');
   }, []);
 
   useEffect(() => {
@@ -707,16 +707,17 @@ export default function App() {
     }));
     setSelectedSceneId(fresh.scenes[0]?.id || null);
     setCurrentTimeSec(0);
-    setStoryboardNotice(`Loaded "${template.title}" (${template.niche}) template.`);
+    showNoticeToast(`Loaded "${template.title}" (${template.niche}) template.`);
   }, []);
 
   const handleGenerateStoryboard = useCallback(async () => {
     setStoryboardError(null);
-    setStoryboardNotice(null);
     setIsGeneratingStoryboard(true);
     setIsPlaying(false);
     try {
       const castIds = project.selectedCastIds || ['messenger', 'baker', 'village-elder'];
+      const detectedAspectRatio = detectRequestedAspectRatio(`${project.topic}\n${project.rawScript}`);
+      const effectiveAspectRatio = detectedAspectRatio || project.aspectRatio;
       const modelSignature =
         routerSettings.mode === 'offline'
           ? 'offline'
@@ -725,7 +726,7 @@ export default function App() {
       const cacheKey = buildStoryboardCacheKey({
         topic: project.topic,
         script: project.rawScript,
-        aspectRatio: project.aspectRatio,
+        aspectRatio: effectiveAspectRatio,
         targetDurationSec: project.targetDurationSec,
         selectedCastIds: castIds,
         modelSignature,
@@ -738,12 +739,13 @@ export default function App() {
           setProject((prev) => ({
             ...prev,
             title: cached.title || prev.title,
+            aspectRatio: effectiveAspectRatio,
             scenes: cachedScenes,
           }));
           setSelectedSceneId(cachedScenes[0].id);
           setCurrentTimeSec(0);
-          setStoryboardNotice(
-            `Loaded ${cachedScenes.length} scenes from local cache (${cached.provider}: ${cached.model}).`,
+          showNoticeToast(
+            `Loaded ${cachedScenes.length} scenes from local cache (${cached.provider}: ${cached.model})${detectedAspectRatio ? ` · ${effectiveAspectRatio}` : ''}.`,
           );
           return;
         }
@@ -755,7 +757,7 @@ export default function App() {
         body: JSON.stringify({
           topic: project.topic,
           script: project.rawScript,
-          aspectRatio: project.aspectRatio,
+          aspectRatio: effectiveAspectRatio,
           targetDurationSec: project.targetDurationSec,
           selectedCastIds: castIds,
           routerSettings,
@@ -764,6 +766,7 @@ export default function App() {
       const data = (await res.json()) as {
         error?: string;
         title?: string;
+        aspectRatio?: '16:9' | '9:16';
         provider?: 'ollama' | 'ollama-cloud' | 'gemini' | 'offline';
         model?: string;
         usedFallback?: boolean;
@@ -773,6 +776,8 @@ export default function App() {
       };
       if (!res.ok) throw new Error(data.error || 'Storyboard generation failed.');
       if (!data.scenes || data.scenes.length === 0) throw new Error('No scenes returned.');
+
+      const resolvedAspectRatio = data.aspectRatio || effectiveAspectRatio;
 
       if (routerSettings.enableCache && data.provider && data.model) {
         setCachedStoryboard({
@@ -789,19 +794,21 @@ export default function App() {
       setProject((prev) => ({
         ...prev,
         title: data.title || prev.title,
+        aspectRatio: resolvedAspectRatio,
         scenes: data.scenes!,
       }));
       setSelectedSceneId(data.scenes[0].id);
       setCurrentTimeSec(0);
 
       const extras = [
+        resolvedAspectRatio !== project.aspectRatio ? `switched to ${resolvedAspectRatio}` : '',
         data.latencyMs ? `${(data.latencyMs / 1000).toFixed(1)}s` : '',
         data.usedFallback ? 'fallback used' : '',
         data.repairedJson ? 'JSON repaired' : '',
       ]
         .filter(Boolean)
         .join(' · ');
-      setStoryboardNotice(
+      showNoticeToast(
         `Generated ${data.scenes.length} scenes via ${data.provider} (${data.model})${extras ? ` · ${extras}` : ''}.`,
       );
     } catch (err) {
@@ -817,7 +824,6 @@ export default function App() {
       if (idx < 0) return;
       const targetScene = project.scenes[idx];
       setStoryboardError(null);
-      setStoryboardNotice(null);
       setRegeneratingSceneId(sceneId);
       try {
         const res = await fetch('/api/llm/regenerate-scene', {
@@ -851,7 +857,7 @@ export default function App() {
           }),
           true,
         );
-        setStoryboardNotice(
+        showNoticeToast(
           `Rewrote Scene ${idx + 1} via ${data.provider} (${data.model})${data.usedFallback ? ' · fallback' : ''}.`,
         );
       } catch (err) {
@@ -865,7 +871,6 @@ export default function App() {
 
   const handleSplitManually = useCallback(() => {
     setStoryboardError(null);
-    setStoryboardNotice(null);
     const source = project.rawScript.trim() || project.topic.trim();
     if (!source) {
       setStoryboardError('Paste a script or enter a topic first.');
@@ -880,7 +885,7 @@ export default function App() {
     setProject((prev) => ({ ...prev, scenes }));
     setSelectedSceneId(scenes[0].id);
     setCurrentTimeSec(0);
-    setStoryboardNotice(`Split script into ${scenes.length} timed scenes locally.`);
+    showNoticeToast(`Split script into ${scenes.length} timed scenes locally.`);
   }, [project.rawScript, project.topic, project.targetDurationSec]);
 
   const handleExportJson = useCallback(() => {
@@ -900,7 +905,7 @@ export default function App() {
       setSelectedSceneId(parsed.scenes[0].id);
       setCurrentTimeSec(0);
       setStoryboardError(null);
-      setStoryboardNotice(`Imported "${parsed.title || file.name}".`);
+      showNoticeToast(`Imported "${parsed.title || file.name}".`);
     } catch (err) {
       setStoryboardError(err instanceof Error ? err.message : 'Could not import project JSON.');
     }
@@ -1208,6 +1213,16 @@ export default function App() {
       setActiveTab('studio');
       setIsPlaying(false);
       setRenderError(null);
+
+      const voicedCount = project.scenes.filter((s) => Boolean(s.audioFilename || s.audioUrl)).length;
+      if (project.scenes.length > 0 && voicedCount === 0 && !project.allowSilent) {
+        const msg = `No voiceover audio generated (0/${project.scenes.length} scenes voiced). Click "Generate Voiceover" first, or check "Silent / No Voice" to export without narration.`;
+        setRenderError(msg);
+        showErrorToast(msg);
+        document.getElementById('export-panel')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+
       const controller = new AbortController();
       renderAbortRef.current = controller;
 
@@ -1622,6 +1637,7 @@ export default function App() {
       <TopBar
         activeTab={activeTab}
         castCount={activeCastCount}
+        showVillageCast={project.renderMode === 'ai-video' || activeTab === 'characters' || activeTab === 'roundtable'}
         activeModelLabel={activeModelLabel}
         onTabChange={setActiveTab}
         onOpenCharacters={() => setCharactersDrawerOpen(true)}
@@ -1660,16 +1676,10 @@ export default function App() {
             doctor={doctor}
             videoProvider={videoProvider}
             villageCharacters={villageCharacters}
-            routerSettings={routerSettings}
             isGenerating={isGeneratingStoryboard}
             storyboardError={storyboardError}
-            storyboardNotice={storyboardNotice}
             onUpdateProject={handleUpdateProject}
             onOpenCharacters={() => setCharactersDrawerOpen(true)}
-            onOpenModelRouter={() => {
-              fetchLlmDiscovery();
-              setModelRouterOpen(true);
-            }}
             onLoadTemplate={handleLoadTemplate}
             onGenerateStoryboard={handleGenerateStoryboard}
             onSplitManually={handleSplitManually}

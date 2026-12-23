@@ -75,6 +75,12 @@ export async function downloadVerifiedMp4(url: string, filename: string): Promis
 
 export async function runLocalRender(options: RunRenderOptions): Promise<RenderJobStatus> {
   const { project, mode, totalDurationSec, signal, onProgress } = options;
+  const voicedCount = project.scenes.filter((s) => Boolean(s.audioFilename || s.audioUrl)).length;
+  if (project.scenes.length > 0 && voicedCount === 0 && !project.allowSilent) {
+    throw new Error(
+      `No voiceover audio generated (0/${project.scenes.length} scenes voiced). Click "Generate Voiceover" first, or check "Silent / No Voice" to export without narration.`,
+    );
+  }
   const durationSec = Math.max(
     1,
     mode === 'preview20' ? Math.min(20, totalDurationSec) : totalDurationSec,
@@ -108,6 +114,7 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
       bgmTrack: project.bgmTrack,
       bgmVolume: project.bgmVolume,
       autoDucking: project.autoDucking,
+      allowSilent: Boolean(project.allowSilent),
       scenes: project.scenes,
     }),
   });
@@ -172,7 +179,7 @@ export async function runLocalRender(options: RunRenderOptions): Promise<RenderJ
 
       const timeSec = i / fps;
       await ensureSceneAssetsReady(project, timeSec);
-      renderFrame(ctx, project, timeSec, width, height);
+      renderFrame(ctx, project, timeSec, width, height, { isExport: true, showDebugLabels: false });
       const dataUrl = usePng
         ? canvas.toDataURL('image/png')
         : canvas.toDataURL('image/jpeg', jpegQuality);

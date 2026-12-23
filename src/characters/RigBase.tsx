@@ -218,18 +218,19 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     rightLeg = { upper: -12 + sway * 14, elbow: Math.max(0, -sway * 16) };
   } else if (mode === 'kuthu_dance') {
     // High-energy Tamil kuthu street bounce
-    const b = timeSec * 9.2;
+    const b = timeSec * 9.6;
     const pop = Math.sin(b);
-    bobY = -Math.abs(Math.cos(b)) * 16 + 6;
-    walkX = pop * 10;
-    torsoTilt = pop * 11;
-    headTilt = pop * 12;
+    const bounce = Math.abs(Math.cos(b));
+    bobY = -bounce * 22 + 6;
+    walkX = pop * 13;
+    torsoTilt = pop * 15;
+    headTilt = pop * 16;
     eyebrowMood = state.expression ?? 'laughing';
     mouth = state.mouth ?? (isTalking ? mouth : 'talk_wide');
-    leftArm = { upper: 86 + pop * 48, elbow: -82 };
-    rightArm = { upper: -86 + pop * 48, elbow: 82 };
-    leftLeg = { upper: 20 + Math.max(0, pop) * 18, elbow: Math.max(0, pop) * -28 };
-    rightLeg = { upper: -20 - Math.max(0, -pop) * 18, elbow: Math.max(0, -pop) * 28 };
+    leftArm = { upper: 96 + pop * 52, elbow: -86 };
+    rightArm = { upper: -96 + pop * 52, elbow: 86 };
+    leftLeg = { upper: 26 + Math.max(0, pop) * 24, elbow: Math.max(0, pop) * -36 };
+    rightLeg = { upper: -26 - Math.max(0, -pop) * 24, elbow: Math.max(0, -pop) * 36 };
   } else if (mode === 'laugh') {
     const shake = Math.sin(timeSec * 18);
     bobY = shake * 4;
@@ -292,14 +293,16 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     leftLeg = { upper: 4, elbow: 0 };
     rightLeg = { upper: -84 * snap - 12, elbow: 12 * (1 - snap) };
   } else if (mode === 'slap') {
-    const cycle = (timeSec * 2.3) % 1;
-    const swing = cycle < 0.22 ? cycle / 0.22 : Math.max(0.25, 1 - (cycle - 0.22));
-    bobY = 4;
-    torsoTilt = 10 * swing;
-    headTilt = 4;
+    const cycle = (timeSec * 2.4) % 1;
+    const swing = cycle < 0.2 ? cycle / 0.2 : Math.max(0.28, 1 - (cycle - 0.2) * 0.9);
+    bobY = 4 - swing * 3;
+    torsoTilt = 16 * swing;
+    headTilt = 7 * swing;
     eyebrowMood = state.expression ?? 'angry';
-    rightArm = { upper: -102 + swing * 22, elbow: -22 + swing * 22 };
-    leftArm = { upper: 26, elbow: 12 };
+    rightArm = { upper: -124 + swing * 48, elbow: -32 + swing * 36 };
+    leftArm = { upper: 34, elbow: 18 };
+    leftLeg = { upper: 20, elbow: -10 };
+    rightLeg = { upper: -24, elbow: 10 };
   } else if (mode === 'dodge') {
     const duck = Math.abs(Math.sin(timeSec * 5.0)) * 6;
     bobY = 14 + duck;
@@ -311,16 +314,16 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     leftLeg = { upper: 24, elbow: -22 };
     rightLeg = { upper: -18, elbow: 20 };
   } else if (mode === 'hit_recoil') {
-    const wobble = Math.sin(timeSec * 16) * 5;
-    bobY = 6;
-    torsoTilt = -24 + wobble * 0.4;
-    headTilt = -26 + wobble;
+    const wobble = Math.sin(timeSec * 18) * 6;
+    bobY = 8;
+    torsoTilt = -30 + wobble * 0.4;
+    headTilt = -32 + wobble;
     eyebrowMood = state.expression ?? 'dizzy';
     mouth = state.mouth ?? 'talk_o';
-    leftArm = { upper: 112, elbow: -32 };
-    rightArm = { upper: -134, elbow: 24 };
-    leftLeg = { upper: 16, elbow: -12 };
-    rightLeg = { upper: -20, elbow: 14 };
+    leftArm = { upper: 128, elbow: -38 };
+    rightArm = { upper: -146, elbow: 30 };
+    leftLeg = { upper: 22, elbow: -16 };
+    rightLeg = { upper: -24, elbow: 18 };
   } else if (mode === 'fall_down') {
     bobY = 58;
     torsoTilt = -58;
@@ -380,14 +383,16 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     leftArm = { upper: 18, elbow: 14 };
     rightArm = { upper: -18, elbow: -14 };
   } else if (mode === 'cry') {
-    const sob = Math.sin(timeSec * 11) * 2.4;
-    bobY = 6 + sob;
-    torsoTilt = 8;
-    headTilt = 14 + Math.sin(timeSec * 5.5) * 3;
+    const sob = Math.sin(timeSec * 12) * 3.6;
+    bobY = 10 + sob;
+    torsoTilt = 12;
+    headTilt = 18 + Math.sin(timeSec * 5.8) * 4;
     eyebrowMood = state.expression ?? 'crying';
     mouth = state.mouth ?? 'talk_o';
-    leftArm = { upper: 108, elbow: 96 };
-    rightArm = { upper: -108, elbow: -96 };
+    leftArm = { upper: 122, elbow: 108 };
+    rightArm = { upper: -122, elbow: -108 };
+    leftLeg = { upper: 10, elbow: -10 };
+    rightLeg = { upper: -10, elbow: 10 };
   } else if (mode === 'call_phone') {
     bobY = breath * 1.5;
     headTilt = 7 + Math.sin(timeSec * 2.2) * 2;
@@ -834,10 +839,23 @@ export function buildRigSvgNode(
   uidPrefix = def.id,
 ): SvgNode {
   const timeSec = state.timeSec ?? 0;
+  const mode: RigActionMode = state.mode ?? 'action';
   const geom = getRigGeometry(def);
   const pose = getBasePose(def, timeSec, state);
   const uid = uidPrefix.replace(/[^a-zA-Z0-9_-]/g, '');
-  const layers = def.buildLayers(geom, pose, timeSec, uid);
+  const rawLayers = def.buildLayers(geom, pose, timeSec, uid);
+  // Keep outfit identity (torsoOverlay, hat, faceOverlay, scarf) while suppressing static
+  // scene-blocking props (bread basket, bicycle, envelopes, etc.) during explicit action poses.
+  const isActionOverride = mode !== 'action';
+  const layers = isActionOverride
+    ? {
+        ...rawLayers,
+        frontProp: undefined,
+        leftHandProp: undefined,
+        rightHandProp: undefined,
+        backProp: rawLayers.backProp?.filter((node) => node.attrs?.id === 'scarf'),
+      }
+    : rawLayers;
   const sw = geom.strokeWeight;
 
   const headCenterY = geom.shoulderY - geom.headR * 1.02 + pose.headBobY;

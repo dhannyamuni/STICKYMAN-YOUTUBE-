@@ -5,6 +5,7 @@ import type {
   Scene,
   VillageCharacter,
 } from '../src/shared/types.ts';
+import { detectRequestedAspectRatio } from '../src/shared/presets.ts';
 import {
   type SkitCheckReport,
   type SkitDocument,
@@ -136,12 +137,15 @@ export async function generateStoryboard(params: {
   repairedJson?: boolean;
   latencyMs: number;
   estimatedTokens: ReturnType<typeof estimateTokensAndCost>;
+  aspectRatio: AspectRatio;
   title?: string;
   scenes: Scene[];
 }> {
   if (!params.topic.trim() && !params.script.trim()) {
     throw new Error('Enter a topic or paste a script before generating a storyboard.');
   }
+  const detectedAspectRatio = detectRequestedAspectRatio(`${params.topic}\n${params.script}`);
+  const effectiveAspectRatio: AspectRatio = detectedAspectRatio || params.aspectRatio;
 
   const library = getCharacterLibrary().characters;
   const activeCast =
@@ -180,12 +184,13 @@ export async function generateStoryboard(params: {
       usedFallback: false,
       latencyMs: Date.now() - startTs,
       estimatedTokens,
+      aspectRatio: effectiveAspectRatio,
       ...offline,
     };
   }
 
   const systemPrompt = buildSystemPrompt(
-    params.aspectRatio,
+    effectiveAspectRatio,
     params.targetDurationSec,
     activeCast,
     params.template,
@@ -303,6 +308,7 @@ export async function generateStoryboard(params: {
         finalModel,
         params.targetDurationSec,
       ),
+      aspectRatio: effectiveAspectRatio,
       ...normalized,
     };
   } catch (err) {
@@ -320,6 +326,7 @@ export async function generateStoryboard(params: {
         fallbackReason: err instanceof Error ? err.message : 'All AI models unavailable.',
         latencyMs: Date.now() - overallStart,
         estimatedTokens,
+        aspectRatio: effectiveAspectRatio,
         ...offline,
       };
     }

@@ -70,7 +70,7 @@ export function RendersView({
           <h2 className="text-base font-semibold text-[#ECEFF4]">No rendered videos yet</h2>
           <p className="text-sm text-[#949DA9] max-w-md mx-auto">
             Click <strong className="text-[#ECEFF4]">Render 20s Preview</strong> or{' '}
-            <strong className="text-[#ECEFF4]">Render Full 1080p MP4</strong> in the Studio to save finished MP4, SRT, and VTT files to <code className="font-mono text-xs text-[#E5A00D]">/outputs</code>.
+            <strong className="text-[#ECEFF4]">Render MP4</strong> in the Studio to save finished MP4, SRT, and VTT files to <code className="font-mono text-xs text-[#E5A00D]">/outputs</code>.
           </p>
           <button
             type="button"

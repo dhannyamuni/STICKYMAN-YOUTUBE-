@@ -102,6 +102,87 @@ export interface TimedSubtitleCue {
   text: string;
 }
 
+/**
+ * Splits a sequence of words into balanced chunks of at most `maxPerChunk`
+ * so captions never leave a tiny 1-word orphan chunk at the end of a line.
+ */
+export function splitWordsIntoBalancedChunks<T>(items: T[], maxPerChunk: number): T[][] {
+  if (items.length === 0) return [];
+  const cap = Math.max(1, Math.floor(maxPerChunk));
+  if (items.length <= cap) return [items];
+
+  const chunkCount = Math.ceil(items.length / cap);
+  const baseSize = Math.floor(items.length / chunkCount);
+  const remainder = items.length % chunkCount;
+
+  const chunks: T[][] = [];
+  let cursor = 0;
+  for (let i = 0; i < chunkCount; i++) {
+    const size = baseSize + (i < remainder ? 1 : 0);
+    chunks.push(items.slice(cursor, cursor + size));
+    cursor += size;
+  }
+  return chunks;
+}
+
+/**
+ * Keeps a caption chunk on 1 line when it fits within `maxWidth`; otherwise
+ * splits it across 2 visually balanced lines minimizing the width difference.
+ */
+export function balanceWordsAcrossTwoLines<T extends { width: number }>(
+  items: T[],
+  gap: number,
+  maxWidth: number,
+): T[][] {
+  if (items.length === 0) return [];
+  if (items.length === 1) return [items];
+
+  const measureSpan = (start: number, end: number): number => {
+    let w = 0;
+    for (let i = start; i < end; i++) {
+      w += items[i].width;
+    }
+    return w + gap * Math.max(0, end - start - 1);
+  };
+
+  if (measureSpan(0, items.length) <= maxWidth) {
+    return [items];
+  }
+
+  let bestSplit = Math.ceil(items.length / 2);
+  let bestFitsBoth = false;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  let bestOverflow = Number.POSITIVE_INFINITY;
+
+  for (let k = 1; k < items.length; k++) {
+    const leftW = measureSpan(0, k);
+    const rightW = measureSpan(k, items.length);
+    const fitsBoth = leftW <= maxWidth && rightW <= maxWidth;
+    const diff = Math.abs(leftW - rightW);
+    const overflow = Math.max(0, leftW - maxWidth) + Math.max(0, rightW - maxWidth);
+
+    if (fitsBoth && !bestFitsBoth) {
+      bestFitsBoth = true;
+      bestDiff = diff;
+      bestOverflow = 0;
+      bestSplit = k;
+    } else if (fitsBoth && bestFitsBoth) {
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestSplit = k;
+      }
+    } else if (!bestFitsBoth) {
+      if (overflow < bestOverflow || (Math.abs(overflow - bestOverflow) < 1 && diff < bestDiff)) {
+        bestOverflow = overflow;
+        bestDiff = diff;
+        bestSplit = k;
+      }
+    }
+  }
+
+  return [items.slice(0, bestSplit), items.slice(bestSplit)];
+}
+
 export function buildSubtitleCues(scenes: Scene[], maxWordsPerCue = 7): TimedSubtitleCue[] {
   const cues: TimedSubtitleCue[] = [];
   let sceneStart = 0;
@@ -119,8 +200,9 @@ export function buildSubtitleCues(scenes: Scene[], maxWordsPerCue = 7): TimedSub
     }
 
     const sceneEnd = sceneStart + Math.max(0.5, scene.durationSec);
-    for (let i = 0; i < timings.length; i += maxWordsPerCue) {
-      const slice = timings.slice(i, i + maxWordsPerCue);
+    const chunks = splitWordsIntoBalancedChunks(timings, maxWordsPerCue);
+    for (const slice of chunks) {
+      if (slice.length === 0) continue;
       const rawStart = Math.max(0, Number(slice[0].startSec) || 0);
       const rawEnd = Math.max(rawStart + 0.05, Number(slice[slice.length - 1].endSec) || rawStart + 0.25);
       const startSec = Math.min(Math.max(sceneStart, sceneEnd - 0.1), sceneStart + rawStart);

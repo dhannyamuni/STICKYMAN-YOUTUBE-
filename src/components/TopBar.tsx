@@ -3,6 +3,7 @@ export type StudioTab = 'studio' | 'roundtable' | 'characters' | 'renders' | 'se
 interface TopBarProps {
   activeTab: StudioTab;
   castCount: number;
+  showVillageCast?: boolean;
   activeModelLabel: string;
   onTabChange: (tab: StudioTab) => void;
   onOpenCharacters: () => void;
@@ -14,6 +15,7 @@ interface TopBarProps {
 export function TopBar({
   activeTab,
   castCount,
+  showVillageCast = true,
   activeModelLabel,
   onTabChange,
   onOpenCharacters,
@@ -68,13 +70,15 @@ export function TopBar({
         >
           AI: {activeModelLabel}
         </button>
-        <button
-          type="button"
-          onClick={onOpenCharacters}
-          className="px-3 py-1.5 text-xs font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-        >
-          Village Cast ({castCount})
-        </button>
+        {showVillageCast && (
+          <button
+            type="button"
+            onClick={onOpenCharacters}
+            className="px-3 py-1.5 text-xs font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Village Cast ({castCount})
+          </button>
+        )}
         <button
           type="button"
           onClick={onPrimaryRender}

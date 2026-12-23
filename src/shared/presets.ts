@@ -1,4 +1,5 @@
 import type {
+  AspectRatio,
   CameraMove,
   CaptionConfig,
   ExportQuality,
@@ -12,6 +13,22 @@ import type {
   VisualStyle,
 } from './types.ts';
 import { estimateWordTimings } from './subtitles.ts';
+
+/**
+ * Detects an explicit aspect-ratio intent from a user topic/script prompt
+ * (e.g., "9:16", "Vertical Short", "YouTube Shorts", or "16:9 landscape").
+ */
+export function detectRequestedAspectRatio(text: string): AspectRatio | null {
+  const cleaned = text.trim();
+  if (!cleaned) return null;
+  if (/\b9\s*[:x/]\s*16\b|\bvertical\s+shorts?\b|\byoutube\s+shorts?\b|\bshorts?\b|\bportrait\s+(?:video|format|mode)\b|\breels?\b/i.test(cleaned)) {
+    return '9:16';
+  }
+  if (/\b16\s*[:x/]\s*9\b|\blandscape\b|\bhorizontal\b|\bwidescreen\b/i.test(cleaned)) {
+    return '16:9';
+  }
+  return null;
+}
 
 export const VISUAL_STYLES: Array<{
   id: VisualStyle;

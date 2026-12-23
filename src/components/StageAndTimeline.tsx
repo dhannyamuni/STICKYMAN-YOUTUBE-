@@ -822,47 +822,51 @@ export function StageAndTimeline({
               />
             </div>
 
-            <div className="md:col-span-2 space-y-1">
-              <label htmlFor="scene-pose" className="block text-[11px] font-medium text-[#949DA9]">
-                Pose
-              </label>
-              <select
-                id="scene-pose"
-                value={selectedScene.pose}
-                onChange={(e) =>
-                  onUpdateScene(selectedScene.id, { pose: e.target.value as StickmanPose })
-                }
-                className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
-              >
-                {STICKMAN_POSES.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {(!selectedScene.layout || selectedScene.layout === 'single') && (
+              <>
+                <div className="md:col-span-2 space-y-1">
+                  <label htmlFor="scene-pose" className="block text-[11px] font-medium text-[#949DA9]">
+                    Pose
+                  </label>
+                  <select
+                    id="scene-pose"
+                    value={selectedScene.pose}
+                    onChange={(e) =>
+                      onUpdateScene(selectedScene.id, { pose: e.target.value as StickmanPose })
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
+                  >
+                    {STICKMAN_POSES.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div className="md:col-span-2 space-y-1">
-              <label htmlFor="scene-expression" className="block text-[11px] font-medium text-[#949DA9]">
-                Expression
-              </label>
-              <select
-                id="scene-expression"
-                value={selectedScene.expression}
-                onChange={(e) =>
-                  onUpdateScene(selectedScene.id, { expression: e.target.value as StickmanExpression })
-                }
-                className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
-              >
-                {STICKMAN_EXPRESSIONS.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {ex.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="md:col-span-2 space-y-1">
+                  <label htmlFor="scene-expression" className="block text-[11px] font-medium text-[#949DA9]">
+                    Expression
+                  </label>
+                  <select
+                    id="scene-expression"
+                    value={selectedScene.expression}
+                    onChange={(e) =>
+                      onUpdateScene(selectedScene.id, { expression: e.target.value as StickmanExpression })
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
+                  >
+                    {STICKMAN_EXPRESSIONS.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
-            <div className="md:col-span-2 space-y-1">
+            <div className={`${!selectedScene.layout || selectedScene.layout === 'single' ? 'md:col-span-2' : 'md:col-span-3'} space-y-1`}>
               <label htmlFor="scene-prop" className="block text-[11px] font-medium text-[#949DA9]">
                 Prop
               </label>
@@ -882,7 +886,7 @@ export function StageAndTimeline({
               </select>
             </div>
 
-            <div className="md:col-span-2 space-y-1">
+            <div className={`${!selectedScene.layout || selectedScene.layout === 'single' ? 'md:col-span-2' : 'md:col-span-3'} space-y-1`}>
               <label htmlFor="scene-camera" className="block text-[11px] font-medium text-[#949DA9]">
                 Camera
               </label>
@@ -902,7 +906,7 @@ export function StageAndTimeline({
               </select>
             </div>
 
-            <div className="md:col-span-2 space-y-1">
+            <div className={`${!selectedScene.layout || selectedScene.layout === 'single' ? 'md:col-span-2' : 'md:col-span-3'} space-y-1`}>
               <label htmlFor="scene-transition" className="block text-[11px] font-medium text-[#949DA9]">
                 Transition
               </label>
@@ -922,7 +926,7 @@ export function StageAndTimeline({
               </select>
             </div>
 
-            <div className="md:col-span-2 space-y-1">
+            <div className={`${!selectedScene.layout || selectedScene.layout === 'single' ? 'md:col-span-2' : 'md:col-span-3'} space-y-1`}>
               <label htmlFor="scene-sfx" className="block text-[11px] font-medium text-[#949DA9]">
                 SFX Cue
               </label>
@@ -1014,6 +1018,48 @@ export function StageAndTimeline({
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="space-y-1 min-w-[116px]">
+                    <label htmlFor="scene-pose-a" className="block text-[11px] font-medium text-[#949DA9]">
+                      Char A Pose
+                    </label>
+                    <select
+                      id="scene-pose-a"
+                      value={selectedScene.pose}
+                      onChange={(e) =>
+                        onUpdateScene(selectedScene.id, { pose: e.target.value as StickmanPose })
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
+                    >
+                      {STICKMAN_POSES.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1 min-w-[116px]">
+                    <label htmlFor="scene-expr-a" className="block text-[11px] font-medium text-[#949DA9]">
+                      Char A Mood
+                    </label>
+                    <select
+                      id="scene-expr-a"
+                      value={selectedScene.expression}
+                      onChange={(e) =>
+                        onUpdateScene(selectedScene.id, {
+                          expression: e.target.value as StickmanExpression,
+                        })
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#14171C] border border-[#262B34] rounded-md text-[#ECEFF4] focus:outline-none focus:border-[#E5A00D]"
+                    >
+                      {STICKMAN_EXPRESSIONS.map((ex) => (
+                        <option key={ex.id} value={ex.id}>
+                          {ex.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="space-y-1 min-w-[116px]">

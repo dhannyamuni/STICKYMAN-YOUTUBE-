@@ -237,6 +237,7 @@ export interface Project {
   bgmTrack: string | null; // filename inside /assets/bgm
   bgmVolume: number; // 0..1
   autoDucking: boolean;
+  allowSilent?: boolean;
   scenes: Scene[];
 }
 

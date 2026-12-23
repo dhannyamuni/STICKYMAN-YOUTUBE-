@@ -9,7 +9,12 @@ import type {
 } from '../shared/types.ts';
 import { resolveSceneCharacters } from '../shared/presets.ts';
 import { getVillageSetting } from '../shared/village.ts';
-import { estimateWordTimings, sampleWordLipSync } from '../shared/subtitles.ts';
+import {
+  balanceWordsAcrossTwoLines,
+  estimateWordTimings,
+  sampleWordLipSync,
+  splitWordsIntoBalancedChunks,
+} from '../shared/subtitles.ts';
 import { getAnimatedSkeleton, type Skeleton } from './poses.ts';
 import { drawProp } from './props.ts';
 import { computeImpactShake, drawComicVfx, resolveAutoVfx } from './vfx.ts';
@@ -1047,7 +1052,7 @@ function drawCaptions(
       : estimateWordTimings(scene.narration, scene.durationSec);
   if (timings.length === 0) return;
 
-  const wordsPerLine = isVertical ? 5 : 7;
+  const wordsPerChunk = isVertical ? 5 : 7;
   let activeWordIdx = timings.findIndex((w) => localTime >= w.startSec && localTime <= w.endSec);
   if (activeWordIdx === -1) {
     // Only linger briefly right after the last word; clear caption after speech finishes
@@ -1062,8 +1067,16 @@ function drawCaptions(
     if (activeWordIdx === -1) activeWordIdx = 0;
   }
 
-  const chunkStart = Math.floor(activeWordIdx / wordsPerLine) * wordsPerLine;
-  const chunk = timings.slice(chunkStart, chunkStart + wordsPerLine);
+  const balancedChunks = splitWordsIntoBalancedChunks(timings, wordsPerChunk);
+  let chunkStart = 0;
+  let chunk = balancedChunks[0] || [];
+  for (const candidate of balancedChunks) {
+    if (activeWordIdx < chunkStart + candidate.length) {
+      chunk = candidate;
+      break;
+    }
+    chunkStart += candidate.length;
+  }
   if (chunk.length === 0) return;
 
   const backdropStyle: CaptionBackdropStyle = captionConfig?.backdropStyle || 'dark-pill';
@@ -1089,24 +1102,13 @@ function drawCaptions(
   const padY = Math.round(fontSize * 0.36);
   const lineHeight = fontSize * 1.38;
 
-  // Group words into up to 2 crisp wrapped lines so Tamil & English captions never clip
-  const lines: Array<Array<{ word: string; idx: number; width: number }>> = [];
-  let curLine: Array<{ word: string; idx: number; width: number }> = [];
-  let curLineW = 0;
-  for (let i = 0; i < chunk.length; i++) {
-    const w = chunk[i].word;
-    const ww = ctx.measureText(w).width;
-    const nextW = curLine.length === 0 ? ww : curLineW + gap + ww;
-    if (curLine.length > 0 && nextW > maxInnerW && lines.length < 1) {
-      lines.push(curLine);
-      curLine = [{ word: w, idx: chunkStart + i, width: ww }];
-      curLineW = ww;
-    } else {
-      curLine.push({ word: w, idx: chunkStart + i, width: ww });
-      curLineW = nextW;
-    }
-  }
-  if (curLine.length > 0) lines.push(curLine);
+  // Balance words evenly across 1 or 2 lines so Tamil & English captions avoid orphan trailing words
+  const measuredWords = chunk.map((item, i) => ({
+    word: item.word,
+    idx: chunkStart + i,
+    width: ctx.measureText(item.word).width,
+  }));
+  const lines = balanceWordsAcrossTwoLines(measuredWords, gap, maxInnerW);
 
   const lineWidths = lines.map((ln) =>
     ln.reduce((sum, item) => sum + item.width, 0) + gap * Math.max(0, ln.length - 1),
@@ -1311,6 +1313,43 @@ function drawAmbientMotes(
   ctx.restore();
 }
 
+export interface RenderFrameOptions {
+  isExport?: boolean;
+  showDebugLabels?: boolean;
+}
+
+/**
+ * Locks left-to-right stage marks for recurring characters across cuts so
+ * speaker changes never swap character sides mid-scene.
+ */
+export function resolveCanonicalCastMarks(
+  projectCastOrder: readonly string[] | undefined,
+  allScenes: readonly Scene[],
+  sceneCastIds: readonly string[],
+): string[] {
+  const uniqueSceneIds = Array.from(new Set(sceneCastIds));
+  if (uniqueSceneIds.length <= 1) return uniqueSceneIds;
+
+  const orderIndex = new Map<string, number>();
+  const register = (id: string) => {
+    if (id && !orderIndex.has(id)) {
+      orderIndex.set(id, orderIndex.size);
+    }
+  };
+
+  if (projectCastOrder) {
+    for (const id of projectCastOrder) register(id);
+  }
+  for (const sc of allScenes) {
+    if (sc.castIds) {
+      for (const id of sc.castIds) register(id);
+    }
+  }
+  for (const id of uniqueSceneIds) register(id);
+
+  return uniqueSceneIds.sort((a, b) => (orderIndex.get(a) ?? 999) - (orderIndex.get(b) ?? 999));
+}
+
 function drawSceneCanvas(
   ctx: CanvasRenderingContext2D,
   project: Project,
@@ -1321,6 +1360,7 @@ function drawSceneCanvas(
   width: number,
   height: number,
   totalDuration: number,
+  opts?: RenderFrameOptions,
 ): void {
   const palette = PALETTES[project.style];
   const isVertical = height > width;
@@ -1382,6 +1422,8 @@ function drawSceneCanvas(
     renderAnimeStoryboardCard(ctx, project, scene, width, height, localTime, {
       omitHeadline: true,
       prevScene,
+      isExport: opts?.isExport,
+      showDebugLabels: opts?.showDebugLabels,
     });
     ctx.restore();
 
@@ -1519,7 +1561,7 @@ function drawSceneCanvas(
   const lineWidth = Math.max(2.2, minDim * (isWhiteboard ? 0.0068 : 0.0072));
 
   // Ground line
-  const groundY = isVertical ? height * 0.64 : height * 0.72;
+  const groundY = isVertical ? height * 0.64 : height * 0.69;
   ctx.save();
   ctx.strokeStyle = palette.groundColor;
   ctx.lineWidth = Math.max(1.8, lineWidth * 0.48);
@@ -1859,6 +1901,7 @@ export function renderFrame(
   timeSec: number,
   width: number,
   height: number,
+  opts?: RenderFrameOptions,
 ): void {
   const palette = PALETTES[project.style];
   const isVertical = height > width;
@@ -1902,6 +1945,7 @@ export function renderFrame(
           width,
           height,
           totalDuration,
+          opts,
         );
         drawSceneCanvas(
           ctxB,
@@ -1913,6 +1957,7 @@ export function renderFrame(
           width,
           height,
           totalDuration,
+          opts,
         );
 
         const rawT = Math.max(0, Math.min(1, localTime / transDur));
@@ -1955,10 +2000,10 @@ export function renderFrame(
         ctx.restore();
       }
     } else {
-      drawSceneCanvas(ctx, project, scene, prevScene, localTime, globalTime, width, height, totalDuration);
+      drawSceneCanvas(ctx, project, scene, prevScene, localTime, globalTime, width, height, totalDuration, opts);
     }
   } else {
-    drawSceneCanvas(ctx, project, scene, prevScene, localTime, globalTime, width, height, totalDuration);
+    drawSceneCanvas(ctx, project, scene, prevScene, localTime, globalTime, width, height, totalDuration, opts);
   }
 
   // 4. Burned-in synced captions
@@ -1989,7 +2034,7 @@ export function renderAnimeStoryboardCard(
   width: number,
   height: number,
   localTime = 0,
-  opts?: { omitHeadline?: boolean; prevScene?: Scene },
+  opts?: { omitHeadline?: boolean; prevScene?: Scene; isExport?: boolean; showDebugLabels?: boolean },
 ): void {
   const isVertical = height > width;
   const minDim = Math.min(width, height);
@@ -2033,24 +2078,26 @@ export function renderAnimeStoryboardCard(
     ctx.fillStyle = botGrad;
     ctx.fillRect(0, height * 0.62, width, height * 0.38);
 
-    // Draw articulated pure-code rigged SVG Village Cast characters grounded on the street baseline
-    const sceneCastIds =
-      scene.castIds && scene.castIds.length > 0 ? scene.castIds : [];
+    // Draw articulated pure-code rigged SVG Village Cast characters locked to canonical marks
+    const rawCastIds = scene.castIds && scene.castIds.length > 0 ? scene.castIds : [];
+    const sceneCastIds = resolveCanonicalCastMarks(project.selectedCastIds, project.scenes, rawCastIds);
     const mouthInfo = getMouthState(scene, localTime);
+    const hideExportLabels = Boolean(opts?.isExport);
 
     if (sceneCastIds.length > 0) {
       const count = sceneCastIds.length;
-      const baseRigH = Math.round(height * (isVertical ? 0.34 : 0.48));
+      const baseRigH = Math.round(height * (isVertical ? 0.30 : 0.42));
       const spacing = Math.min(width * 0.27, (width * 0.78) / Math.max(1, count));
       const totalSpan = spacing * (count - 1);
       const startX = width / 2 - totalSpan / 2;
-      // Ground baseline locked cleanly above bottom caption safe zone in both 16:9 and 9:16
-      const streetGroundY = height * (isVertical ? 0.75 : 0.80);
+      // Raised ground baseline so feet and preview nameplates clear the 2-line bottom caption pill
+      const streetGroundY = height * (isVertical ? 0.67 : 0.71);
 
       for (let i = 0; i < count; i++) {
         const id = sceneCastIds[i];
         const rig = getVillageRig(id);
         const ch = activeVillageLibrary.find((c) => c.id === id);
+        const sceneChar = scene.characters?.find((c) => c.id === id);
         const isSpeaker = scene.speakerId === id || (!scene.speakerId && i === 0);
         const flipX = count >= 2 && i >= Math.ceil(count / 2);
         const cx = startX + i * spacing;
@@ -2083,19 +2130,21 @@ export function renderAnimeStoryboardCard(
           ctx.globalAlpha = isSpeaker ? 1 : 0.9;
           ctx.drawImage(rigImg, cx - drawW / 2, topY, drawW, drawH);
 
-          // Compact speaker nameplate tucked cleanly beneath shadow baseline
-          const label = ch?.name || rig.name;
-          const labelSize = Math.max(11, Math.round(minDim * 0.02));
-          ctx.font = `${isSpeaker ? 700 : 500} ${labelSize}px "DM Sans", system-ui, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillStyle = isSpeaker ? 'rgba(14, 16, 19, 0.72)' : 'rgba(14, 16, 19, 0.42)';
-          const tw = ctx.measureText(label).width;
-          ctx.beginPath();
-          ctx.roundRect(cx - tw / 2 - 8, streetGroundY + 8, tw + 16, labelSize + 8, 6);
-          ctx.fill();
-          ctx.fillStyle = isSpeaker ? '#FFF9EC' : 'rgba(255,250,235,0.82)';
-          ctx.fillText(label, cx, streetGroundY + 12);
+          // Compact speaker nameplate tucked cleanly beneath baseline (hidden during MP4 export)
+          if (!hideExportLabels) {
+            const label = sceneChar?.name || ch?.name || rig.name;
+            const labelSize = Math.max(11, Math.round(minDim * 0.02));
+            ctx.font = `${isSpeaker ? 700 : 500} ${labelSize}px "DM Sans", system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'top';
+            ctx.fillStyle = isSpeaker ? 'rgba(14, 16, 19, 0.72)' : 'rgba(14, 16, 19, 0.42)';
+            const tw = ctx.measureText(label).width;
+            ctx.beginPath();
+            ctx.roundRect(cx - tw / 2 - 8, streetGroundY + 6, tw + 16, labelSize + 8, 6);
+            ctx.fill();
+            ctx.fillStyle = isSpeaker ? '#FFF9EC' : 'rgba(255,250,235,0.82)';
+            ctx.fillText(label, cx, streetGroundY + 10);
+          }
           ctx.restore();
           continue;
         }
@@ -2110,10 +2159,10 @@ export function renderAnimeStoryboardCard(
           continue;
         }
         const bob = isSpeaker ? Math.sin(localTime * 7.5 + i) * (height * 0.008) : Math.sin(localTime * 2.2 + i) * (height * 0.003);
-        const targetH = Math.round(height * (isVertical ? 0.34 : 0.42)) * (ch.heightScale || 1) * (isSpeaker ? 1.04 : 0.94);
+        const targetH = Math.round(height * (isVertical ? 0.30 : 0.39)) * (ch.heightScale || 1) * (isSpeaker ? 1.04 : 0.94);
         const ratio = chImg.naturalWidth / Math.max(1, chImg.naturalHeight);
         const targetW = targetH * ratio;
-        const topY = height * (isVertical ? 0.56 : 0.50) - targetH * 0.55 + bob;
+        const topY = streetGroundY - targetH + bob;
 
         ctx.save();
         ctx.globalAlpha = isSpeaker ? 1 : 0.86;
@@ -2131,12 +2180,15 @@ export function renderAnimeStoryboardCard(
         ctx.lineWidth = isSpeaker ? Math.max(3, minDim * 0.006) : Math.max(1.5, minDim * 0.003);
         ctx.stroke();
 
-        const labelSize = Math.max(11, Math.round(minDim * 0.02));
-        ctx.font = `${isSpeaker ? 700 : 500} ${labelSize}px "DM Sans", system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillStyle = isSpeaker ? '#FFF9EC' : 'rgba(255,250,235,0.82)';
-        ctx.fillText(ch.name, cx, topY + targetH + 5);
+        if (!hideExportLabels) {
+          const label = sceneChar?.name || ch.name;
+          const labelSize = Math.max(11, Math.round(minDim * 0.02));
+          ctx.font = `${isSpeaker ? 700 : 500} ${labelSize}px "DM Sans", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = isSpeaker ? '#FFF9EC' : 'rgba(255,250,235,0.82)';
+          ctx.fillText(label, cx, topY + targetH + 5);
+        }
         ctx.restore();
       }
     }
@@ -2163,13 +2215,15 @@ export function renderAnimeStoryboardCard(
       );
     }
 
-    // Setting + shot strip tucked above bottom safe edge
-    const shotText = `${(scene.customBackground ? scene.customBackground.replace(/\.[^.]+$/, '') : settingMeta.label).toUpperCase()}  ·  ${(scene.villageCamera || scene.cameraShot || 'medium tracking').replace(/_/g, ' ').toUpperCase()}`;
-    ctx.font = `600 ${Math.max(10, Math.round(minDim * 0.017))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillStyle = 'rgba(255, 250, 235, 0.84)';
-    ctx.fillText(shotText.slice(0, 62), pad + 8, height - (isVertical ? height * 0.025 : pad * 0.6));
+    // Debug setting + shot label only when explicitly enabled (never burned into MP4 exports)
+    if (opts?.showDebugLabels) {
+      const shotText = `${(scene.customBackground ? scene.customBackground.replace(/\.[^.]+$/, '') : settingMeta.label).toUpperCase()}  ·  ${(scene.villageCamera || scene.cameraShot || 'medium tracking').replace(/_/g, ' ').toUpperCase()}`;
+      ctx.font = `600 ${Math.max(10, Math.round(minDim * 0.017))}px "JetBrains Mono", monospace`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = 'rgba(255, 250, 235, 0.84)';
+      ctx.fillText(shotText.slice(0, 62), pad + 8, height - (isVertical ? height * 0.025 : pad * 0.6));
+    }
     ctx.restore();
     return;
   }
@@ -2428,17 +2482,19 @@ export function renderAnimeStoryboardCard(
     );
   }
 
-  // Cinematic letterbox / storyboard frame ticks & shot badge
+  // Cinematic storyboard frame ticks only when debug labels requested (never burned into MP4 exports)
   const pad = minDim * 0.04;
-  ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';
-  ctx.lineWidth = Math.max(1.5, minDim * 0.0025);
-  const corner = minDim * 0.04;
-  ctx.beginPath();
-  ctx.moveTo(pad, pad + corner); ctx.lineTo(pad, pad); ctx.lineTo(pad + corner, pad);
-  ctx.moveTo(width - pad - corner, pad); ctx.lineTo(width - pad, pad); ctx.lineTo(width - pad, pad + corner);
-  ctx.moveTo(pad, height - pad - corner); ctx.lineTo(pad, height - pad); ctx.lineTo(pad + corner, height - pad);
-  ctx.moveTo(width - pad - corner, height - pad); ctx.lineTo(width - pad, height - pad); ctx.lineTo(width - pad, height - pad - corner);
-  ctx.stroke();
+  if (opts?.showDebugLabels) {
+    ctx.strokeStyle = 'rgba(255, 250, 235, 0.55)';
+    ctx.lineWidth = Math.max(1.5, minDim * 0.0025);
+    const corner = minDim * 0.04;
+    ctx.beginPath();
+    ctx.moveTo(pad, pad + corner); ctx.lineTo(pad, pad); ctx.lineTo(pad + corner, pad);
+    ctx.moveTo(width - pad - corner, pad); ctx.lineTo(width - pad, pad); ctx.lineTo(width - pad, pad + corner);
+    ctx.moveTo(pad, height - pad - corner); ctx.lineTo(pad, height - pad); ctx.lineTo(pad + corner, height - pad);
+    ctx.moveTo(width - pad - corner, height - pad); ctx.lineTo(width - pad, height - pad); ctx.lineTo(width - pad, height - pad - corner);
+    ctx.stroke();
+  }
 
   // Headline at top (skipped when rendered as a separate un-zoomed HarfBuzz PNG overlay)
   if (!opts?.omitHeadline && scene.headlineOverlay.trim()) {
@@ -2461,13 +2517,15 @@ export function renderAnimeStoryboardCard(
     );
   }
 
-  // Subtle storyboard camera-shot strip at bottom
-  const shotText = `${(scene.cameraShot || 'medium shot').toUpperCase()}  ·  ${project.title}`;
-  ctx.font = `600 ${Math.max(11, Math.round(minDim * 0.018))}px "JetBrains Mono", monospace`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'bottom';
-  ctx.fillStyle = 'rgba(255, 250, 235, 0.85)';
-  ctx.fillText(shotText.slice(0, 56), pad + 10, height - (isVertical ? height * 0.025 : pad * 0.6));
+  // Debug storyboard camera-shot strip only when explicitly enabled
+  if (opts?.showDebugLabels) {
+    const shotText = `${(scene.cameraShot || 'medium shot').toUpperCase()}  ·  ${project.title}`;
+    ctx.font = `600 ${Math.max(11, Math.round(minDim * 0.018))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = 'rgba(255, 250, 235, 0.85)';
+    ctx.fillText(shotText.slice(0, 56), pad + 10, height - (isVertical ? height * 0.025 : pad * 0.6));
+  }
 
   ctx.restore();
 }

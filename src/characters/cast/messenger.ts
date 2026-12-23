@@ -89,7 +89,7 @@ export const messengerRig: VillageRigDef = {
         // Flowing red scarf tails behind rider
         {
           tag: 'g',
-          attrs: { transform: `translate(${cx - 10}, ${geom.shoulderY + 2})` },
+          attrs: { id: 'scarf', transform: `translate(${cx - 10}, ${geom.shoulderY + 2})` },
           children: [
             {
               tag: 'path',

@@ -1,8 +1,10 @@
 import { useRef, useState } from 'react';
 import {
+  ChevronDown,
   Clapperboard,
   Download,
   Film,
+  FolderOpen,
   Image as ImageIcon,
   Mic,
   Play,
@@ -21,7 +23,6 @@ import type {
 } from '../shared/types.ts';
 import type { VideoProviderMeta } from './ScriptPanel.tsx';
 import {
-  CAPTION_BACKDROP_STYLES,
   DEFAULT_CAPTION_CONFIG,
   EDGE_TTS_VOICES,
   EXPORT_QUALITY_PRESETS,
@@ -109,6 +110,7 @@ export function AudioExportPanel({
   const bgInputRef = useRef<HTMLInputElement>(null);
   const [downloadingMp4, setDownloadingMp4] = useState(false);
   const [downloadMp4Error, setDownloadMp4Error] = useState<string | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
 
   const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
   const isAiVideo = project.renderMode === 'ai-video';
@@ -301,28 +303,6 @@ export function AudioExportPanel({
             ))}
           </div>
 
-          {/* Backdrop Style Toggle */}
-          <div className="space-y-1">
-            <span className="block text-[11px] text-[#949DA9]">Headline &amp; Caption Style</span>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0E1013] border border-[#262B34] rounded-md">
-              {CAPTION_BACKDROP_STYLES.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={opt.description}
-                  onClick={() => updateCaptionConfig({ backdropStyle: opt.id })}
-                  className={`py-1 px-1 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                    (captionConfig.backdropStyle || 'dark-pill') === opt.id
-                      ? 'bg-[#E5A00D]/20 text-[#F2B632] border border-[#E5A00D]/40'
-                      : 'text-[#949DA9] hover:text-[#ECEFF4] border border-transparent'
-                  }`}
-                >
-                  {opt.label === 'Gradient Scrim' ? 'Scrim' : opt.label === 'Ink Outline' ? 'Outline' : 'Dark Pill'}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {/* Position */}
           <div className="space-y-1">
             <span className="block text-[11px] text-[#949DA9]">Position</span>
@@ -412,25 +392,6 @@ export function AudioExportPanel({
               />
             </label>
           </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={onDownloadSrt}
-              className="py-1.5 px-2.5 flex items-center justify-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-[#949DA9]" />
-              .SRT
-            </button>
-            <button
-              type="button"
-              onClick={onDownloadVtt}
-              className="py-1.5 px-2.5 flex items-center justify-center gap-1.5 text-xs font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5 text-[#949DA9]" />
-              .VTT
-            </button>
-          </div>
         </section>
 
         {/* Local Audio Assets */}
@@ -497,76 +458,117 @@ export function AudioExportPanel({
             Auto-duck music behind narration
           </label>
 
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              type="button"
-              onClick={() => bgInputRef.current?.click()}
-              title="Upload custom 1920x1080 or 1080x1920 background (.png, .jpg, .webp)"
-              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3 h-3" />
-              BG
-            </button>
-            <button
-              type="button"
-              onClick={() => bgmInputRef.current?.click()}
-              title="Upload background music (.mp3, .wav)"
-              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3 h-3" />
-              BGM
-            </button>
-            <button
-              type="button"
-              onClick={() => sfxInputRef.current?.click()}
-              title="Upload sound effect (.mp3, .wav)"
-              className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3 h-3" />
-              SFX
-            </button>
-            <input
-              ref={bgInputRef}
-              type="file"
-              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadAsset('backgrounds', f);
-                e.target.value = '';
-              }}
-            />
-            <input
-              ref={bgmInputRef}
-              type="file"
-              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadAsset('bgm', f);
-                e.target.value = '';
-              }}
-            />
-            <input
-              ref={sfxInputRef}
-              type="file"
-              accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadAsset('sfx', f);
-                e.target.value = '';
-              }}
-            />
-          </div>
-
           <p className="text-[11px] text-[#68707D] leading-snug">
             Local files: {(assets.backgrounds || []).length} BG · {assets.bgm.length} BGM · {assets.sfx.length} SFX
           </p>
         </section>
 
+        {/* Collapsible Files & Assets (Subtitle Downloads + Uploads) */}
+        <section className="pt-3 border-t border-[#262B34] space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setFilesOpen((prev) => !prev)}
+            aria-expanded={filesOpen}
+            className="w-full flex items-center justify-between py-1 text-xs font-medium text-[#949DA9] hover:text-[#ECEFF4] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <FolderOpen className="w-3.5 h-3.5" />
+              Files &amp; Assets
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${filesOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+
+          {filesOpen && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={onDownloadSrt}
+                  className="py-1.5 px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3 text-[#949DA9]" />
+                  .SRT
+                </button>
+                <button
+                  type="button"
+                  onClick={onDownloadVtt}
+                  className="py-1.5 px-2.5 flex items-center justify-center gap-1.5 text-[11px] font-medium text-[#ECEFF4] bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3 h-3 text-[#949DA9]" />
+                  .VTT
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => bgInputRef.current?.click()}
+                  title="Upload custom 1920x1080 or 1080x1920 background (.png, .jpg, .webp)"
+                  className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3 h-3" />
+                  BG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bgmInputRef.current?.click()}
+                  title="Upload background music (.mp3, .wav)"
+                  className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3 h-3" />
+                  BGM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sfxInputRef.current?.click()}
+                  title="Upload sound effect (.mp3, .wav)"
+                  className="py-1.5 px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-[#949DA9] hover:text-[#ECEFF4] bg-[#0E1013] border border-[#262B34] rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3 h-3" />
+                  SFX
+                </button>
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={bgInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onUploadAsset('backgrounds', f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={bgmInputRef}
+            type="file"
+            accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onUploadAsset('bgm', f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={sfxInputRef}
+            type="file"
+            accept=".mp3,.wav,.ogg,.m4a,.aac,audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onUploadAsset('sfx', f);
+              e.target.value = '';
+            }}
+          />
+        </section>
+
         {/* Export Section */}
-        <section className="space-y-2.5 pt-4 border-t border-[#262B34]">
+        <section id="export-panel" className="space-y-2.5 pt-4 border-t border-[#262B34]">
           <div>
             <h2 className="text-xs font-semibold text-[#ECEFF4]">Local Export (/outputs)</h2>
             <p className="text-[11px] text-[#949DA9] mt-0.5 font-mono tabular-nums">
@@ -592,6 +594,22 @@ export function AudioExportPanel({
               </button>
             ))}
           </div>
+
+          <label className="flex items-center gap-2 text-xs text-[#949DA9] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(project.allowSilent)}
+              onChange={(e) => onUpdateProject({ allowSilent: e.target.checked })}
+              className="accent-[#E5A00D] w-3.5 h-3.5"
+            />
+            Silent / No Voice
+          </label>
+
+          {project.scenes.length > 0 && voicedCount === 0 && !project.allowSilent && (
+            <p className="text-[11px] text-[#F59E0B] bg-[#F59E0B]/10 border border-[#F59E0B]/25 rounded-md px-2.5 py-1.5 leading-snug">
+              0/{project.scenes.length} scenes voiced. Generate Voiceover first or check &quot;Silent / No Voice&quot;.
+            </p>
+          )}
 
           <button
             type="button"
@@ -639,27 +657,15 @@ export function AudioExportPanel({
               )}
             </div>
           ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => onStartRender('preview20')}
-                disabled={isRendering || project.scenes.length === 0}
-                className="w-full py-2 px-3 flex items-center justify-center gap-2 text-xs font-semibold bg-[#0E1013] hover:bg-[#1C2027] border border-[#38404D] text-[#ECEFF4] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                <Film className="w-3.5 h-3.5 text-[#949DA9]" />
-                Render 20s Preview
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onStartRender('full')}
-                disabled={isRendering || project.scenes.length === 0}
-                className="w-full py-2.5 px-3 flex items-center justify-center gap-2 text-xs font-semibold bg-[#E5A00D] hover:bg-[#F2B632] text-[#0E1013] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                <Film className="w-3.5 h-3.5" />
-                Render Full {exportQuality === 'draft' ? '720p' : '1080p'} MP4
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onStartRender('preview20')}
+              disabled={isRendering || project.scenes.length === 0}
+              className="w-full py-2 px-3 flex items-center justify-center gap-2 text-xs font-semibold bg-[#0E1013] hover:bg-[#1C2027] border border-[#38404D] text-[#ECEFF4] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Film className="w-3.5 h-3.5 text-[#949DA9]" />
+              Render 20s Preview
+            </button>
           )}
 
           {renderJob && (

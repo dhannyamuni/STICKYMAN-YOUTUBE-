@@ -37,6 +37,7 @@ interface InternalRenderSession {
   bgmTrack: string | null;
   bgmVolume: number;
   autoDucking: boolean;
+  allowSilent: boolean;
   scenes: Scene[];
   framesDir: string;
   frameFormat: 'jpg' | 'png' | null;
@@ -286,6 +287,23 @@ export async function validateYoutubeMp4(
   };
 }
 
+export function evaluateVoiceoverReadiness(
+  scenes: Scene[],
+  allowSilent = false,
+): { ok: boolean; voicedCount: number; totalScenes: number; error?: string } {
+  const totalScenes = scenes.length;
+  const voicedCount = scenes.filter((s) => Boolean(s.audioFilename || s.audioUrl)).length;
+  if (totalScenes > 0 && voicedCount === 0 && !allowSilent) {
+    return {
+      ok: false,
+      voicedCount,
+      totalScenes,
+      error: `No voiceover audio generated (0/${totalScenes} scenes voiced). Click "Generate Voiceover" first, or check "Silent / No Voice" to export without narration.`,
+    };
+  }
+  return { ok: true, voicedCount, totalScenes };
+}
+
 export function startRenderSession(params: {
   mode: 'preview20' | 'full';
   title: string;
@@ -298,8 +316,15 @@ export function startRenderSession(params: {
   bgmTrack: string | null;
   bgmVolume: number;
   autoDucking: boolean;
+  allowSilent?: boolean;
   scenes: Scene[];
 }): RenderJobStatus {
+  const scenes = params.scenes || [];
+  const allowSilent = Boolean(params.allowSilent);
+  const voiceCheck = evaluateVoiceoverReadiness(scenes, allowSilent);
+  if (!voiceCheck.ok) {
+    throw new Error(voiceCheck.error);
+  }
   cleanupStaleTempRenders(24);
   const id = `render-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const fps = Math.max(12, Math.min(60, Math.round(params.fps || 30)));
@@ -333,7 +358,8 @@ export function startRenderSession(params: {
     bgmTrack: params.bgmTrack || null,
     bgmVolume: Math.max(0, Math.min(1, Number(params.bgmVolume ?? 0.22))),
     autoDucking: Boolean(params.autoDucking),
-    scenes: params.scenes || [],
+    allowSilent,
+    scenes,
     framesDir,
     frameFormat: null,
     receivedFrames: 0,
@@ -629,6 +655,17 @@ export async function finalizeRenderSession(jobId: string): Promise<RenderJobSta
         warnings.push(msg);
         console.warn(`[render:${session.id}] ${msg}`);
       }
+    }
+
+    if (trimmedScenes.length > 0 && voiceMixLabels.length === 0) {
+      if (!session.allowSilent) {
+        throw new Error(
+          `Render aborted: 0/${trimmedScenes.length} scenes have valid voiceover audio on disk. Click "Generate Voiceover" first, or enable "Silent / No Voice" to export without narration.`,
+        );
+      }
+      const silentMsg = `Exported without voiceover (0/${trimmedScenes.length} scenes voiced; Silent / No Voice enabled).`;
+      warnings.push(silentMsg);
+      console.warn(`[render:${session.id}] ${silentMsg}`);
     }
 
     // Ensure at least a silent 48kHz stereo audio bed exists so MP4 always carries clean AAC track
