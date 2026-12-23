@@ -20,8 +20,38 @@ describe('4 final export polish fixes', () => {
       expect(y9, `${s.id} 9:16 grounded`).toBeGreaterThanOrEqual(0.77);
       expect(y9, `${s.id} 9:16 above caption`).toBeLessThanOrEqual(0.81);
     }
-    expect(getVillageGroundYRatio('coastal_alley', '16:9')).toBe(0.82);
+    expect(getVillageGroundYRatio('coastal_alley', '16:9')).toBe(0.79);
     expect(getVillageGroundYRatio('sunset_cliff', '9:16')).toBe(0.78);
+  });
+
+  it('keeps 16:9 for YouTube video/horizontal/landscape prompts and strips metadata headers', async () => {
+    const { detectRequestedAspectRatio } = await import('../src/shared/presets.ts');
+    const { parseScriptOffline } = await import('../src/lib/llm/offlineParser.ts');
+
+    expect(detectRequestedAspectRatio('Create a 16:9 YouTube video about tea shop Wi-Fi')).toBe('16:9');
+    expect(detectRequestedAspectRatio('Horizontal comedy sketch in Tamil')).toBe('16:9');
+    expect(detectRequestedAspectRatio('A short 16:9 landscape comedy story')).toBe('16:9');
+    expect(detectRequestedAspectRatio('Vertical Reels video in Kongu Tamil')).toBe('9:16');
+    expect(detectRequestedAspectRatio('9:16 YouTube Shorts comedy')).toBe('9:16');
+    expect(detectRequestedAspectRatio('YouTube video explaining coffee brewing')).toBe('16:9');
+
+    const parsed = parseScriptOffline({
+      topic: 'Free Wi-Fi Password',
+      script: [
+        'Title: Free Wi-Fi Password',
+        'Language: Kongu Tamil',
+        'Format: 16:9',
+        'கதிர்! நம்ம டீக்கடைக்கு ஃப்ரீ வைஃபை போட்டாச்சு!',
+        'பாஸ்வேர்ட் என்னன்னா முதல்ல டீ வாங்கு!',
+      ].join('\n'),
+      targetDurationSec: 30,
+      activeCast: [],
+    });
+    const combined = parsed.scenes.map((s) => s.narration).join(' ');
+    expect(combined).not.toContain('Title:');
+    expect(combined).not.toContain('Language:');
+    expect(combined).not.toContain('Format:');
+    expect(combined).toContain('ஃப்ரீ வைஃபை');
   });
 
   it('normalizes MP4 audio to YouTube Shorts -14 LUFS loudness before alimiter', () => {

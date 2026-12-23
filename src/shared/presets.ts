@@ -21,12 +21,22 @@ import { estimateWordTimings } from './subtitles.ts';
 export function detectRequestedAspectRatio(text: string): AspectRatio | null {
   const cleaned = text.trim();
   if (!cleaned) return null;
-  if (/\b9\s*[:x/]\s*16\b|\bvertical\s+shorts?\b|\byoutube\s+shorts?\b|\bshorts?\b|\bportrait\s+(?:video|format|mode)\b|\breels?\b/i.test(cleaned)) {
-    return '9:16';
-  }
-  if (/\b16\s*[:x/]\s*9\b|\blandscape\b|\bhorizontal\b|\bwidescreen\b/i.test(cleaned)) {
-    return '16:9';
-  }
+  const wantsVertical =
+    /\b9\s*[:x/]\s*16\b|\bvertical(?:\s+shorts?|\s+videos?)?\b|\byoutube\s+shorts?\b|\bshorts\b|\bportrait(?:\s+(?:video|format|mode))?\b|\breels?\b|\btiktok\b/i.test(
+      cleaned,
+    );
+  const wantsLandscape =
+    /\b16\s*[:x/]\s*9\b|\blandscape\b|\bhorizontal\b|\bwidescreen\b|\byoutube\s+videos?\b/i.test(
+      cleaned,
+    );
+
+  // Explicit numeric aspect ratio always wins when both appear
+  if (/\b16\s*[:x/]\s*9\b/i.test(cleaned)) return '16:9';
+  if (/\b9\s*[:x/]\s*16\b/i.test(cleaned)) return '9:16';
+
+  if (wantsLandscape && !wantsVertical) return '16:9';
+  if (wantsVertical) return '9:16';
+  if (wantsLandscape) return '16:9';
   return null;
 }
 

@@ -9,7 +9,11 @@ import type {
   VillageCharacter,
   VillageSettingId,
 } from '../../shared/types.ts';
-import { estimateWordTimings } from '../../shared/subtitles.ts';
+import {
+  estimateWordTimings,
+  sanitizeHeadlineText,
+  sanitizeSpokenAndCaptionText,
+} from '../../shared/subtitles.ts';
 
 export const VALID_SETTINGS = new Set<VillageSettingId>([
   'coastal_alley',
@@ -311,18 +315,20 @@ export function normalizeSingleScene(
   const item = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as Record<string, unknown>;
   const dlg = (item.dialogue && typeof item.dialogue === 'object' ? item.dialogue : {}) as Record<string, unknown>;
   const dlgLine = typeof dlg.line === 'string' && dlg.line.trim() ? dlg.line.trim() : '';
-  const narration =
+  const rawNarration =
     typeof item.narration === 'string' && item.narration.trim()
       ? item.narration.trim()
       : dlgLine || `Scene ${idx + 1} narration.`;
+  const narration = sanitizeSpokenAndCaptionText(rawNarration) || sanitizeSpokenAndCaptionText(dlgLine) || rawNarration;
   const durationRaw = Number(item.durationSec);
   const durationSec = Number.isFinite(durationRaw)
     ? Number(Math.max(2.5, Math.min(18, durationRaw)).toFixed(1))
     : Number(Math.max(3, Math.min(10, targetDurationSec / Math.max(1, totalCount))).toFixed(1));
-  const headlineOverlay =
+  const rawHeadline =
     typeof item.headlineOverlay === 'string' && item.headlineOverlay.trim()
-      ? item.headlineOverlay.trim().slice(0, 48)
+      ? item.headlineOverlay.trim()
       : narration.split(/\s+/).slice(0, 4).join(' ').replace(/[.,!?;:]+$/, '');
+  const headlineOverlay = sanitizeHeadlineText(rawHeadline, 48);
   const poseRaw = String(item.pose || 'explaining') as StickmanPose;
   const exprRaw = String(item.expression || 'neutral') as StickmanExpression;
   const propRaw = String(item.prop || 'none') as SceneProp;

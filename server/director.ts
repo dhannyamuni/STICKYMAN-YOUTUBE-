@@ -14,7 +14,12 @@ import {
   type VoiceDocument,
   type YouTubeSeoMetadata,
 } from '../src/shared/skit.ts';
-import { formatSrt, formatVtt } from '../src/shared/subtitles.ts';
+import {
+  formatSrt,
+  formatVtt,
+  sanitizeHeadlineText,
+  sanitizeSpokenAndCaptionText,
+} from '../src/shared/subtitles.ts';
 import type { Scene } from '../src/shared/types.ts';
 import { resolveAutoVfx } from '../src/engine/vfx.ts';
 import { resolveVariedSpeakerAction } from '../src/engine/renderer.ts';
@@ -134,12 +139,15 @@ export function compileSkitTimeline(
       voiceLine?.words || [],
     );
 
+    const cleanLine = sanitizeSpokenAndCaptionText(beat.line) || beat.line.trim();
+    const cleanCaption = sanitizeSpokenAndCaptionText(beat.captionText || cleanLine) || cleanLine;
+
     beats.push({
       beatId: beat.id,
       index: i,
       speaker: beat.speaker,
-      line: beat.line,
-      captionText: (beat.captionText || beat.line).trim(),
+      line: cleanLine,
+      captionText: cleanCaption,
       startMs,
       endMs,
       audioStartMs,
@@ -249,6 +257,7 @@ async function renderHarfBuzzOverlayPng(params: {
   headline: string;
   caption: string;
   vertical: boolean;
+  thumbnail?: boolean;
 }): Promise<boolean> {
   const py = await findPythonBinary();
   if (!py) return false;
@@ -267,6 +276,7 @@ async function renderHarfBuzzOverlayPng(params: {
           headline: params.headline,
           caption: params.caption,
           vertical: params.vertical,
+          thumbnail: Boolean(params.thumbnail),
         }),
       ],
       { timeout: 15000, windowsHide: true },
@@ -278,22 +288,33 @@ async function renderHarfBuzzOverlayPng(params: {
 }
 
 /**
- * Renders a thumbnail PNG using the peak emotion beat frame + hook text via HarfBuzz/Cairo.
+ * Renders a high-CTR trending thumbnail PNG (1280x720 for 16:9 or 1080x1920 for 9:16)
+ * using the peak emotion beat, boosted contrast/saturation, vignette, and outlined HarfBuzz hook text.
  */
 export async function renderThumbnailPng(
   skit: SkitDocument,
   timeline: DirectorTimeline,
   outPath?: string,
+  options?: { hookText?: string; aspectRatio?: '16:9' | '9:16' },
 ): Promise<string> {
   const safeId = sanitizeFilename(skit.meta.id);
   const targetPath = outPath || path.join(OUTPUTS_DIR, safeId, 'thumbnail.png');
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
 
+  const aspectRatio = options?.aspectRatio || skit.format.aspectRatio;
+  const isVertical = aspectRatio === '9:16';
+  const tw = isVertical ? 1080 : 1280;
+  const th = isVertical ? 1920 : 720;
+
   const bgPath = resolveBackgroundImage(skit.stage.background);
   const peakBeat =
     timeline.beats.find((b) => b.beatId === timeline.peakEmotionBeatId) || timeline.beats[0];
-  const hook = (skit.stage.overlay?.hookBanner || skit.meta.title).slice(0, 60);
-  const caption = (peakBeat?.captionText || skit.meta.title).slice(0, 80);
+  const rawHook =
+    options?.hookText ||
+    skit.stage.overlay?.hookBanner ||
+    peakBeat?.captionText?.split(/\s+/).slice(0, 4).join(' ') ||
+    skit.meta.title;
+  const hook = sanitizeHeadlineText(rawHook, 44);
 
   const tmpDir = path.join(TEMP_RENDER_DIR, `thumb_${Date.now()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -303,30 +324,32 @@ export async function renderThumbnailPng(
   try {
     const hasOv = await renderHarfBuzzOverlayPng({
       outPath: ovPath,
-      width: 1280,
-      height: 720,
+      width: tw,
+      height: th,
       headline: hook,
-      caption,
-      vertical: false,
+      caption: '',
+      vertical: isVertical,
+      thumbnail: true,
     });
 
     const args: string[] = ['-y', '-v', 'error'];
     if (bgPath) {
       args.push('-i', bgPath);
     } else {
-      args.push('-f', 'lavfi', '-i', 'color=c=0x1e293b:s=1280x720:d=1');
+      args.push('-f', 'lavfi', '-i', `color=c=0x1e293b:s=${tw}x${th}:d=1`);
     }
 
+    const baseFilter = `scale=${tw}:${th}:force_original_aspect_ratio=increase,crop=${tw}:${th},eq=contrast=1.22:saturation=1.34:brightness=-0.04,vignette=PI/4.2`;
     if (hasOv) {
       args.push('-i', ovPath);
       args.push(
         '-filter_complex',
-        '[0:v]scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720[bg];[bg][1:v]overlay=0:0[v]',
+        `[0:v]${baseFilter}[bg];[bg][1:v]overlay=0:0[v]`,
         '-map',
         '[v]',
       );
     } else {
-      args.push('-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720');
+      args.push('-vf', baseFilter);
     }
 
     args.push('-frames:v', '1', tmpOut);

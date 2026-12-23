@@ -7,7 +7,12 @@ import type {
   VillageCharacter,
   VillageSettingId,
 } from '../../shared/types.ts';
-import { estimateWordTimings } from '../../shared/subtitles.ts';
+import {
+  estimateWordTimings,
+  isMetadataOnlyLine,
+  sanitizeHeadlineText,
+  sanitizeSpokenAndCaptionText,
+} from '../../shared/subtitles.ts';
 
 const SETTING_ORDER: VillageSettingId[] = [
   'coastal_alley',
@@ -36,16 +41,18 @@ export function parseScriptOffline(params: {
   const rawSource = params.script.trim() || params.topic.trim();
   const baseLines = rawSource
     .split(/\n+/)
-    .flatMap((block) => block.trim().split(/(?<=[.!?])\s+/))
+    .map((block) => block.trim())
+    .filter((block) => block.length > 0 && !isMetadataOnlyLine(block))
+    .flatMap((block) => block.split(/(?<=[.!?])\s+/))
     .map((line) => line.trim())
-    .filter((line) => line.length >= 4);
+    .filter((line) => line.length >= 4 && !isMetadataOnlyLine(line) && sanitizeSpokenAndCaptionText(line).length >= 2);
 
   const lines =
     baseLines.length > 0
       ? baseLines
       : [
           `Morning arrives in the sunlit Mediterranean coastal village.`,
-          `Our story begins with ${params.topic.trim() || 'a warm breeze along the cobblestone lane'}.`,
+          `Our story begins with ${sanitizeSpokenAndCaptionText(params.topic) || 'a warm breeze along the cobblestone lane'}.`,
           `Everyone gathers near the fountain square to share the news.`,
           `By golden sunset, the whole village smiles over the seaside cliffs.`,
         ];
@@ -74,25 +81,26 @@ export function parseScriptOffline(params: {
             ? 'closeup_prop'
             : 'medium_tracking';
 
-    // Detect explicit speaker prefix like "Baker: Fresh loaves!"
+    // Detect explicit speaker prefix like "Baker: Fresh loaves!" before stripping it from narration
     const speakerMatch = line.match(/^([A-Za-z\s]{2,20}):\s+(.+)$/);
     let speakerId = leadChar?.id || 'narrator';
-    let narration = line;
     if (speakerMatch) {
       const candidate = speakerMatch[1].trim().toLowerCase();
       const found = castPool.find((c) => c.name.toLowerCase().includes(candidate) || c.id.includes(candidate));
       if (found) {
         speakerId = found.id;
-        narration = speakerMatch[2].trim();
       }
     }
+    const narration = sanitizeSpokenAndCaptionText(line) || line.trim();
 
-    const headlineOverlay = narration
-      .split(/\s+/)
-      .slice(0, 4)
-      .join(' ')
-      .replace(/[.,!?;:"']+$/, '')
-      .slice(0, 42);
+    const headlineOverlay = sanitizeHeadlineText(
+      narration
+        .split(/\s+/)
+        .slice(0, 4)
+        .join(' ')
+        .replace(/[.,!?;:"']+$/, ''),
+      42,
+    );
 
     return {
       id: `scene-offline-${stamp}-${idx + 1}`,

@@ -31,9 +31,10 @@ import {
   findSceneAtTime,
   preloadVillageSceneAssets,
   renderAnimeStoryboardCard,
-  renderFrame,
   renderSceneOverlayLayer,
+  renderTrendingThumbnail,
   setRendererVillageLibrary,
+  type TrendingThumbnailPreset,
 } from './engine/renderer.ts';
 import { playBuiltinSfxPreview } from './engine/previewAudio.ts';
 import { runLocalRender } from './utils/exportClient.ts';
@@ -1145,26 +1146,53 @@ export default function App() {
     [project.scenes, project.voice, project.speechRate, project.speechPitch],
   );
 
-  const handleExportThumbnail = useCallback(() => {
-    const isVertical = project.aspectRatio === '9:16';
-    const w = isVertical ? 1080 : 1920;
-    const h = isVertical ? 1920 : 1080;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    renderFrame(ctx, project, currentTimeSec, w, h);
-    const safeName = (project.title || 'stickman-thumbnail').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    const url = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeName}-thumbnail.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTtsNotice(`Exported ${w}×${h} PNG thumbnail.`);
-  }, [project, currentTimeSec]);
+  const handleExportThumbnail = useCallback(
+    async (preset: TrendingThumbnailPreset = 'shock-comic', hookText?: string) => {
+      if (project.scenes.length === 0) return;
+      const isVertical = project.aspectRatio === '9:16';
+      const w = isVertical ? 1080 : 1280;
+      const h = isVertical ? 1920 : 720;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      renderTrendingThumbnail(ctx, project, w, h, { preset, hookText });
+
+      const safeName = (project.title || 'stickman-thumbnail')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'stickman-thumbnail';
+      const filename = `${safeName}-thumb-${isVertical ? '9x16' : '16x9'}-${Date.now()}.png`;
+      const dataUrl = canvas.toDataURL('image/png');
+
+      // Save alongside MP4s in /outputs
+      let savedNote = `Exported ${w}×${h} trending thumbnail.`;
+      try {
+        const res = await fetch('/api/thumbnail/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dataUrl, filename }),
+        });
+        if (res.ok) {
+          savedNote = `Saved ${w}×${h} trending thumbnail to /outputs.`;
+          fetchOutputs();
+        }
+      } catch {
+        // Still allow browser download if server save fails
+      }
+
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTtsNotice(savedNote);
+    },
+    [project, fetchOutputs],
+  );
 
   // Global keyboard shortcuts (Space, ArrowLeft/Right, Undo/Redo, S split, Delete)
   useEffect(() => {

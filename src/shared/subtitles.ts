@@ -1,7 +1,120 @@
 import type { Scene, WordTiming } from './types.ts';
 
+const METADATA_LINE_RE =
+  /^\s*(?:[#>*\-•]+\s*)?(?:title|topic|language|dialect|style|format|aspect\s*ratio|duration|resolution|fps|voice|characters|cast|template|note|notes|tags|setting|background|bg|cam|camera|prop|props|sfx|vfx|flipx|pose|expr|expression|hook|cta|thumbnail|description)\s*:/i;
+
+const BEAT_OR_ACT_HEADER_ONLY_RE =
+  /^\s*(?:[#>*\-•]+\s*)?(?:beat|scene|act|shot|panel)\s*(?:\d+[a-z]?|[ivxlcdm]+)?\s*[:\-–—]?\s*$/i;
+
+const TIMESTAMP_RANGE_BRACKET_RE =
+  /\[\s*\d{1,2}:\d{2}(?:\s*[-–—to]+\s*\d{1,2}:\d{2})?\s*\]|\(\s*\d{1,2}:\d{2}(?:\s*[-–—to]+\s*\d{1,2}:\d{2})?\s*\)|\(\s*\d+(?:\.\d+)?\s*[-–—to]+\s*\d+(?:\.\d+)?\s*s(?:ec(?:onds?)?)?\s*\)|\[\s*\d+(?:\.\d+)?\s*[-–—to]+\s*\d+(?:\.\d+)?\s*s(?:ec(?:onds?)?)?\s*\]/gi;
+
+const INLINE_STAGE_BRACKET_RE =
+  /\[\s*(?:cam|camera|prop|props|sfx|vfx|flipx|pose|expr|expression|setting|bg|background|cut|fade|zoom|pan|pause|beat|music|laugh|laughs|sigh|cries|slap|punch|dramatic\s+pause|stage|action)[^[\]]*\]/gi;
+
+const INLINE_STAGE_CUE_TAIL_RE =
+  /\s*(?:\||;|—|--)?\s*\b(?:cam|camera|prop|props|sfx|vfx|flipx|pose|expr|expression|setting|bg|background)\s*:\s*[^|\n;]+/gi;
+
+const INLINE_BEAT_SCENE_PREFIX_RE =
+  /^(?:[#>*\-•]+\s*)?(?:beat|scene|act|shot|panel)\s*(?:\d+[a-z]?|[ivxlcdm]+)?\s*[:\-–—]\s*/i;
+
+const INLINE_METADATA_PREFIX_RE =
+  /^(?:title|topic|language|dialect|style|format|characters|cast)\s*:\s*/i;
+
+const SPEAKER_PREFIX_RE = /^([\p{L}\p{M}][\p{L}\p{M}\s.'-]{0,24}):\s+/u;
+
+/**
+ * Returns true when an entire line is pure pasted script metadata or a stage header
+ * that must never be spoken by TTS or displayed in captions.
+ */
+export function isMetadataOnlyLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return true;
+  if (METADATA_LINE_RE.test(trimmed)) return true;
+  if (BEAT_OR_ACT_HEADER_ONLY_RE.test(trimmed)) return true;
+  // Pure timestamp line like "00:00–00:05" or "[0:05]"
+  const withoutTimestamps = trimmed
+    .replace(TIMESTAMP_RANGE_BRACKET_RE, '')
+    .replace(/\b\d{1,2}:\d{2}(?:\s*[-–—]\s*\d{1,2}:\d{2})?\b/g, '')
+    .trim();
+  if (!withoutTimestamps) return true;
+  // Pure stage direction in asterisks like "*laughs loudly*"
+  if (/^\*[^*]+\*$/.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Strips pasted script metadata, timestamps, stage cues, speaker prefixes, markdown,
+ * and *asterisk* stage directions while preserving clean spoken Tamil/English dialogue.
+ */
+export function sanitizeSpokenAndCaptionText(input: string): string {
+  if (!input) return '';
+  const cleanedLines = input
+    .split(/\r?\n+/)
+    .map((rawLine) => rawLine.trim())
+    .filter((line) => line.length > 0 && !isMetadataOnlyLine(line))
+    .map((line) => {
+      let s = line;
+      // Strip markdown heading / blockquote / bullet prefixes (and inline ### markers)
+      s = s
+        .replace(/^\s*#{1,6}\s+/, '')
+        .replace(/\s+#{1,6}(?=\s|$)/g, ' ')
+        .replace(/^\s*[-*•]+\s+/, '')
+        .replace(/^\s*>\s+/, '');
+      // Strip timestamp brackets & standalone ranges like [00:00–00:05], (0–6s), 0:05
+      s = s.replace(TIMESTAMP_RANGE_BRACKET_RE, ' ');
+      s = s.replace(/(?:^|\s)\d{1,2}:\d{2}(?:\s*[-–—]\s*\d{1,2}:\d{2})?(?=\s|$|[.,!?;:])/g, ' ');
+      // Strip bracketed stage cues
+      s = s.replace(INLINE_STAGE_BRACKET_RE, ' ');
+      // Unwrap **bold** / ***bold*** BEFORE stripping single *stage direction* spans
+      s = s.replace(/\*{2,3}([^*\n]+?)\*{2,3}/g, '$1');
+      s = s.replace(/\*[^*\n]{1,80}\*/g, ' ');
+      // Strip inline stage key-value pairs (Cam: ..., Prop: ..., SFX: ..., VFX: ..., flipX: ...)
+      s = s.replace(INLINE_STAGE_CUE_TAIL_RE, ' ');
+      // Strip leftover markdown characters (*, `, ~, _)
+      s = s.replace(/[*`~_#]+/g, '');
+      // Repeatedly strip leading Beat/Scene/Act/Title/Speaker prefixes
+      s = s.trim();
+      for (let pass = 0; pass < 3; pass++) {
+        const before = s;
+        s = s
+          .replace(INLINE_BEAT_SCENE_PREFIX_RE, '')
+          .replace(INLINE_METADATA_PREFIX_RE, '')
+          .trim();
+        // Strip speaker name prefix (e.g. "Senthil:", "Kathir:", "செந்தில்:")
+        const spMatch = s.match(SPEAKER_PREFIX_RE);
+        if (spMatch) {
+          const rest = s.slice(spMatch[0].length).trim();
+          if (rest.length >= 2) s = rest;
+        }
+        if (s === before) break;
+      }
+      // Clean leftover empty brackets/separators & whitespace
+      s = s
+        .replace(/\[\s*\]|\(\s*\)/g, ' ')
+        .replace(/^[|\s;:\-–—]+|[|\s;]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      return s;
+    })
+    .filter((line) => line.length > 0 && !isMetadataOnlyLine(line));
+
+  return cleanedLines.join(' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Sanitizes a short overlay headline or thumbnail hook, stripping metadata/markdown/timestamps.
+ */
+export function sanitizeHeadlineText(input: string, maxLen = 48): string {
+  const cleaned = sanitizeSpokenAndCaptionText(input)
+    .replace(/["'“”‘’]+$/g, '')
+    .replace(/^["'“”‘’]+/g, '')
+    .trim();
+  return cleaned.slice(0, maxLen).trim();
+}
+
 export function estimateWordTimings(narration: string, durationSec: number): WordTiming[] {
-  const words = narration
+  const words = sanitizeSpokenAndCaptionText(narration)
     .trim()
     .split(/\s+/)
     .filter(Boolean);

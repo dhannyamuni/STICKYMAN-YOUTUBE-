@@ -795,6 +795,42 @@ app.get('/api/outputs', (_req, res) => {
   res.json({ outputs: listOutputs() });
 });
 
+app.post('/api/thumbnail/save', (req, res) => {
+  try {
+    const body = req.body as { dataUrl?: unknown; filename?: unknown };
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+    if (!/^data:image\/png;base64,/i.test(dataUrl)) {
+      res.status(400).json({ error: 'Expected a valid PNG data URL.' });
+      return;
+    }
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/i, '');
+    const buf = Buffer.from(base64, 'base64');
+    if (buf.length < 128 || buf.length > 12 * 1024 * 1024) {
+      res.status(400).json({ error: 'Thumbnail PNG payload size is out of bounds.' });
+      return;
+    }
+    const rawName = typeof body.filename === 'string' ? body.filename : `thumbnail-${Date.now()}.png`;
+    const baseName = sanitizeFilename(rawName.replace(/\.png$/i, '')).slice(0, 72) || 'thumbnail';
+    const filename = `${baseName}-${Date.now()}.png`;
+    fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+    const targetPath = safeResolveInside(OUTPUTS_DIR, filename);
+    if (!targetPath) {
+      res.status(400).json({ error: 'Invalid thumbnail filename.' });
+      return;
+    }
+    const tmpPath = `${targetPath}.tmp`;
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, targetPath);
+    res.json({
+      ok: true,
+      filename,
+      url: `/api/outputs/${encodeURIComponent(filename)}`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save thumbnail.' });
+  }
+});
+
 app.get('/api/outputs/:skitId/files/:filename', (req, res) => {
   const safeSkitId = sanitizeFilename(req.params.skitId);
   const skitDir = safeResolveInside(OUTPUTS_DIR, safeSkitId);

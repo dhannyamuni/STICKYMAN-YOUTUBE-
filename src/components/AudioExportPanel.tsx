@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   Clapperboard,
@@ -31,6 +31,17 @@ import {
 } from '../shared/presets.ts';
 import { downloadVerifiedMp4 } from '../utils/exportClient.ts';
 import { showErrorToast } from './ErrorToast.tsx';
+import {
+  selectPeakEmotionScene,
+  type TrendingThumbnailPreset,
+} from '../engine/renderer.ts';
+import { sanitizeHeadlineText } from '../shared/subtitles.ts';
+
+const THUMB_PRESETS: { id: TrendingThumbnailPreset; label: string }[] = [
+  { id: 'shock-comic', label: 'Shock Comic' },
+  { id: 'vs-debate', label: 'Vs. Debate' },
+  { id: 'clean-bold', label: 'Clean Bold' },
+];
 
 interface VoiceOption {
   id: string;
@@ -64,7 +75,7 @@ interface AudioExportPanelProps {
   onStartRender: (mode: 'preview20' | 'full') => void;
   onGenerateAllClips: () => void;
   onAssembleAiVideo: () => void;
-  onExportThumbnail: () => void;
+  onExportThumbnail: (preset: TrendingThumbnailPreset, hookText: string) => void;
   onCancelRender: () => void;
   onOpenRenders: () => void;
 }
@@ -111,6 +122,28 @@ export function AudioExportPanel({
   const [downloadingMp4, setDownloadingMp4] = useState(false);
   const [downloadMp4Error, setDownloadMp4Error] = useState<string | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [thumbPreset, setThumbPreset] = useState<TrendingThumbnailPreset>('shock-comic');
+  const [thumbHook, setThumbHook] = useState('');
+  const [thumbHookEdited, setThumbHookEdited] = useState(false);
+
+  const peakScene = project.scenes.length > 0 ? selectPeakEmotionScene(project.scenes) : null;
+  const autoThumbHook = peakScene
+    ? sanitizeHeadlineText(peakScene.headlineOverlay || peakScene.narration || project.title, 36)
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(' ')
+    : sanitizeHeadlineText(project.title, 36)
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 4)
+        .join(' ');
+
+  useEffect(() => {
+    if (!thumbHookEdited) {
+      setThumbHook(autoThumbHook);
+    }
+  }, [autoThumbHook, thumbHookEdited]);
 
   const isRendering = renderJob?.phase === 'uploading' || renderJob?.phase === 'encoding';
   const isAiVideo = project.renderMode === 'ai-video';
@@ -616,15 +649,58 @@ export function AudioExportPanel({
             </p>
           )}
 
-          <button
-            type="button"
-            onClick={onExportThumbnail}
-            disabled={project.scenes.length === 0}
-            className="w-full py-1.5 px-3 flex items-center justify-center gap-2 text-xs font-medium bg-[#0E1013] hover:bg-[#1C2027] border border-[#262B34] text-[#ECEFF4] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-[#949DA9]" />
-            Export PNG Thumbnail
-          </button>
+          <div className="space-y-2 p-2.5 bg-[#0E1013] border border-[#262B34] rounded-md">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#ECEFF4]">
+                Trending Thumbnail
+              </span>
+              <span className="text-[10px] font-mono text-[#949DA9]">
+                {project.aspectRatio === '9:16' ? '1080×1920' : '1280×720'}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={thumbHook}
+              onChange={(e) => {
+                setThumbHookEdited(true);
+                setThumbHook(e.target.value);
+              }}
+              placeholder="2–4 word hook..."
+              maxLength={42}
+              aria-label="Thumbnail hook text"
+              className="w-full px-2 py-1 text-xs bg-[#14171C] border border-[#262B34] rounded text-[#ECEFF4] placeholder-[#5B6472] focus:outline-none focus:border-[#E5A00D]"
+            />
+            <div className="grid grid-cols-3 gap-1">
+              {THUMB_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setThumbPreset(preset.id)}
+                  className={`py-1 px-1 text-[10px] font-medium rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                    thumbPreset === preset.id
+                      ? 'bg-[#E5A00D]/15 border-[#E5A00D] text-[#E5A00D]'
+                      : 'bg-[#14171C] border-[#262B34] text-[#949DA9] hover:text-[#ECEFF4]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onExportThumbnail(
+                  thumbPreset,
+                  (thumbHook.trim() || autoThumbHook || 'WAIT FOR IT').slice(0, 42),
+                )
+              }
+              disabled={project.scenes.length === 0}
+              className="w-full py-1.5 px-3 flex items-center justify-center gap-2 text-xs font-medium bg-[#1C2027] hover:bg-[#262B34] border border-[#38404D] text-[#ECEFF4] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-[#E5A00D]" />
+              Generate Trending Thumbnail
+            </button>
+          </div>
 
           {isAiVideo ? (
             <div className="space-y-2">

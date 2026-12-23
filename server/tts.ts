@@ -6,7 +6,7 @@ import { promisify } from 'util';
 import { GoogleGenAI } from '@google/genai';
 import { EdgeTTS } from 'node-edge-tts';
 import type { Scene, WordTiming } from '../src/shared/types.ts';
-import { estimateWordTimings } from '../src/shared/subtitles.ts';
+import { estimateWordTimings, sanitizeSpokenAndCaptionText } from '../src/shared/subtitles.ts';
 import {
   buildMouthEnvelopeFromPcm,
   type MouthEnvelopeSample,
@@ -499,7 +499,7 @@ export async function synthesizeScenesWithEdgeTts(params: {
 
   for (let i = 0; i < params.scenes.length; i++) {
     const scene = params.scenes[i];
-    const text = scene.narration.trim();
+    const text = sanitizeSpokenAndCaptionText(scene.narration);
 
     // Bypass TTS when a custom uploaded audio file (.mp3 / .wav) is already attached
     if (
@@ -860,6 +860,7 @@ export async function synthesizeSkitVoicePack(
 
   for (let i = 0; i < skit.beats.length; i++) {
     const beat = skit.beats[i];
+    const spokenLine = sanitizeSpokenAndCaptionText(beat.line) || beat.line.trim();
     const castMember = castMap.get(beat.speaker);
     const provider: 'edge-tts' | 'gemini-tts' =
       castMember?.voice.provider === 'gemini-tts' ? 'gemini-tts' : 'edge-tts';
@@ -876,7 +877,7 @@ export async function synthesizeSkitVoicePack(
       rate,
       pitch,
       actingNote,
-      line: beat.line,
+      line: spokenLine,
     });
 
     const cachedWav = path.join(voiceDir, `${cacheKey}.wav`);
@@ -893,7 +894,7 @@ export async function synthesizeSkitVoicePack(
       const words: VoiceWord[] =
         prior?.words && prior.words.length > 0
           ? prior.words
-          : estimateWordTimings(beat.line, durationMs / 1000).map((w) => ({
+          : estimateWordTimings(spokenLine, durationMs / 1000).map((w) => ({
               word: w.word,
               startMs: Math.round(w.startSec * 1000),
               endMs: Math.round(w.endSec * 1000),
@@ -932,7 +933,7 @@ export async function synthesizeSkitVoicePack(
     try {
       if (provider === 'gemini-tts') {
         const gemRes = await synthesizeViaGeminiTts({
-          text: beat.line,
+          text: spokenLine,
           voiceId,
           language: skit.meta.language,
           actingNote,
@@ -942,7 +943,7 @@ export async function synthesizeSkitVoicePack(
       } else {
         try {
           const nodeRes = await synthesizeViaNodeEdgeTts({
-            text: beat.line,
+            text: spokenLine,
             voice: VALID_VOICE_RE.test(voiceId) ? voiceId : 'ta-IN-ValluvarNeural',
             rate: VALID_RATE_RE.test(rate) ? rate : '+0%',
             pitch: normalizePitch(pitch),
@@ -954,7 +955,7 @@ export async function synthesizeSkitVoicePack(
           if (!pythonFound) throw nodeErr;
           const pyRes = await runPythonHelper(
             {
-              text: beat.line,
+              text: spokenLine,
               voice: VALID_VOICE_RE.test(voiceId) ? voiceId : 'ta-IN-ValluvarNeural',
               rate: VALID_RATE_RE.test(rate) ? rate : '+0%',
               outMp3: rawTempPath,
@@ -974,7 +975,7 @@ export async function synthesizeSkitVoicePack(
       const trimmed = await trimSilenceAndMeasure(rawTempPath, cachedWav);
       const mouthEnvelope = await extractMouthEnvelope(cachedWav);
       const finalTimings =
-        wordTimings.length > 0 ? wordTimings : estimateWordTimings(beat.line, trimmed.durationMs / 1000);
+        wordTimings.length > 0 ? wordTimings : estimateWordTimings(spokenLine, trimmed.durationMs / 1000);
       const words: VoiceWord[] = finalTimings.map((w) => ({
         word: w.word,
         startMs: Math.max(0, Math.round(w.startSec * 1000) - trimmed.leadTrimMs),

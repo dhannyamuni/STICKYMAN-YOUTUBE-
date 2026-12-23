@@ -12,6 +12,8 @@ import { getVillageGroundYRatio, getVillageSetting } from '../shared/village.ts'
 import {
   balanceWordsAcrossTwoLines,
   estimateWordTimings,
+  sanitizeHeadlineText,
+  sanitizeSpokenAndCaptionText,
   sampleWordLipSync,
   splitWordsIntoBalancedChunks,
 } from '../shared/subtitles.ts';
@@ -1064,7 +1066,7 @@ function drawStyledHeadline(
   showAccentUnderline = false,
   bgOpacity = 0.72,
 ): void {
-  const trimmed = text.trim();
+  const trimmed = sanitizeHeadlineText(text, 64);
   if (!trimmed) return;
   const maxTextW = width * 0.82;
   const lineHeight = titleSize * 1.24;
@@ -1156,10 +1158,14 @@ function drawCaptions(
   palette: StylePalette,
   isVertical: boolean,
 ): void {
-  const timings =
+  const cleanNarration = sanitizeSpokenAndCaptionText(scene.narration);
+  const rawTimings =
     scene.wordTimings && scene.wordTimings.length > 0
       ? scene.wordTimings
-      : estimateWordTimings(scene.narration, scene.durationSec);
+      : estimateWordTimings(cleanNarration, scene.durationSec);
+  const timings = rawTimings
+    .map((t) => ({ ...t, word: t.word.replace(/[*`~_]+/g, '').trim() }))
+    .filter((t) => t.word.length > 0 && !/^(?:title|topic|language|style|characters|beat|scene|act|cam|camera|prop|sfx|vfx|flipx):$/i.test(t.word));
   if (timings.length === 0) return;
 
   const wordsPerChunk = isVertical ? 5 : 7;
@@ -2672,6 +2678,405 @@ export function renderAnimeStoryboardCard(
     ctx.fillStyle = 'rgba(255, 250, 235, 0.85)';
     ctx.fillText(shotText.slice(0, 56), pad + 10, height - (isVertical ? height * 0.025 : pad * 0.6));
   }
+
+  ctx.restore();
+}
+
+export type TrendingThumbnailPreset = 'shock-comic' | 'vs-debate' | 'clean-bold';
+
+const PEAK_POSE_SCORES: Partial<Record<Scene['pose'], number>> = {
+  slap: 10,
+  knockout: 10,
+  punch: 9,
+  kick: 9,
+  hit_recoil: 9,
+  shocked: 8,
+  kuthu_dance: 8,
+  angry: 8,
+  celebrating: 7,
+  cry: 7,
+  laugh: 6,
+  pointing: 5,
+  explaining: 4,
+};
+
+const PEAK_EXPR_SCORES: Partial<Record<Scene['expression'], number>> = {
+  terrified: 6,
+  angry: 6,
+  surprised: 5,
+  crying: 5,
+  laughing: 5,
+  dizzy: 5,
+  evil: 4,
+  smirk: 4,
+  happy: 3,
+};
+
+/**
+ * Picks the highest-emotion scene for a high-CTR YouTube thumbnail.
+ */
+export function selectPeakEmotionScene(scenes: Scene[]): Scene | undefined {
+  if (scenes.length === 0) return undefined;
+  let best = scenes[0];
+  let bestScore = -1;
+  for (const s of scenes) {
+    let score = 0;
+    score += PEAK_POSE_SCORES[s.pose] ?? 1;
+    score += PEAK_EXPR_SCORES[s.expression] ?? 1;
+    if (s.vfx?.includes('impact_star')) score += 4;
+    if (s.vfx?.includes('anger_vein') || s.vfx?.includes('speed_lines')) score += 2;
+    if (s.vfx?.includes('tears') || s.vfx?.includes('stars_orbit')) score += 2;
+    if (score >= bestScore) {
+      bestScore = score;
+      best = s;
+    }
+  }
+  return best;
+}
+
+function drawRadialSpeedBurst(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  maxR: number,
+  rays: number,
+  colorA: string,
+  colorB: string,
+): void {
+  ctx.save();
+  for (let i = 0; i < rays; i++) {
+    const a0 = (i / rays) * Math.PI * 2;
+    const a1 = a0 + (Math.PI * 2) / rays;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a0) * maxR, cy + Math.sin(a0) * maxR);
+    ctx.lineTo(cx + Math.cos(a1) * maxR, cy + Math.sin(a1) * maxR);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? colorA : colorB;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawThumbImpactStar(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  points: number,
+  fill: string,
+  stroke: string,
+): void {
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const ang = (i * Math.PI) / points - Math.PI / 2;
+    const px = cx + Math.cos(ang) * r;
+    const py = cy + Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(4, outerR * 0.08);
+  ctx.strokeStyle = stroke;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawThumbHookText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  width: number,
+  height: number,
+  preset: TrendingThumbnailPreset,
+  isVertical: boolean,
+): void {
+  const clean = sanitizeHeadlineText(text, 44);
+  if (!clean) return;
+  const isTamil = /[\u0B80-\u0BFF]/.test(clean);
+  const displayHook = isTamil ? clean : clean.toUpperCase();
+  const words = displayHook.split(/\s+/).filter(Boolean).slice(0, 4);
+  const compact = words.join(' ');
+  const fontFamily = isTamil
+    ? '"Noto Sans Tamil", "DM Sans", sans-serif'
+    : '"Bricolage Grotesque", "DM Sans", Impact, sans-serif';
+
+  const maxW = width * (isVertical ? 0.88 : 0.86);
+  let fontSize = Math.round(isVertical ? width * 0.115 : height * 0.15);
+  const minFontSize = Math.round(isVertical ? width * 0.058 : height * 0.072);
+  let lines: string[] = [compact];
+
+  while (fontSize >= minFontSize) {
+    ctx.font = `900 ${fontSize}px ${fontFamily}`;
+    if (ctx.measureText(compact).width <= maxW) {
+      lines = [compact];
+      break;
+    }
+    if (words.length >= 2) {
+      const mid = Math.ceil(words.length / 2);
+      const l1 = words.slice(0, mid).join(' ');
+      const l2 = words.slice(mid).join(' ');
+      if (Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) <= maxW) {
+        lines = [l1, l2];
+        break;
+      }
+    }
+    fontSize -= 4;
+  }
+
+  const lineH = fontSize * 1.12;
+  const anchorY = isVertical
+    ? height * (preset === 'clean-bold' ? 0.16 : 0.15)
+    : height * (preset === 'clean-bold' ? 0.18 : 0.17);
+  const tilt = preset === 'shock-comic' ? -0.05 : preset === 'vs-debate' ? -0.02 : 0;
+
+  ctx.save();
+  ctx.translate(width / 2, anchorY);
+  if (tilt !== 0) ctx.rotate(tilt);
+  ctx.font = `900 ${fontSize}px ${fontFamily}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  const strokeW = Math.max(10, Math.round(fontSize * 0.22));
+  const shadowOff = Math.max(6, Math.round(fontSize * 0.085));
+
+  for (let i = 0; i < lines.length; i++) {
+    const ly = (i - (lines.length - 1) / 2) * lineH;
+    const fillCol = i === 0 ? '#FFE033' : preset === 'shock-comic' ? '#FF3B30' : '#FFFFFF';
+
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.92)';
+    ctx.lineWidth = strokeW;
+    ctx.strokeText(lines[i], shadowOff, ly + shadowOff, maxW);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.92)';
+    ctx.fillText(lines[i], shadowOff, ly + shadowOff, maxW);
+
+    ctx.strokeStyle = '#09090B';
+    ctx.lineWidth = strokeW;
+    ctx.strokeText(lines[i], 0, ly, maxW);
+
+    ctx.fillStyle = fillCol;
+    ctx.fillText(lines[i], 0, ly, maxW);
+  }
+  ctx.restore();
+}
+
+/**
+ * Renders a high-CTR YouTube thumbnail in 16:9 (1280x720) or 9:16 (1080x1920)
+ * with zoomed peak-emotion characters, bold outlined hook text, comic accents,
+ * and zero clutter, timestamps, or debug labels.
+ */
+export function renderTrendingThumbnail(
+  ctx: CanvasRenderingContext2D,
+  project: Project,
+  width: number,
+  height: number,
+  opts?: {
+    preset?: TrendingThumbnailPreset;
+    hookText?: string;
+    scene?: Scene;
+  },
+): void {
+  const isVertical = height > width;
+  const preset: TrendingThumbnailPreset = opts?.preset || 'shock-comic';
+  const scene = opts?.scene || selectPeakEmotionScene(project.scenes) || project.scenes[0];
+  if (!scene) return;
+
+  const fallbackHook =
+    sanitizeHeadlineText(scene.headlineOverlay || project.title || '', 36) ||
+    sanitizeSpokenAndCaptionText(scene.narration).split(/\s+/).slice(0, 3).join(' ');
+  const hookText = sanitizeHeadlineText(opts?.hookText || fallbackHook, 44);
+
+  ctx.save();
+  const bgImg = getCachedImage(resolveSceneBackgroundUrl(scene));
+  ctx.filter =
+    preset === 'clean-bold'
+      ? 'contrast(1.18) saturate(1.26) brightness(0.82)'
+      : 'contrast(1.28) saturate(1.42) brightness(0.86)';
+  if (bgImg) {
+    const imgRatio = bgImg.naturalWidth / Math.max(1, bgImg.naturalHeight);
+    const canvasRatio = width / Math.max(1, height);
+    let drawW = width;
+    let drawH = height;
+    let drawX = 0;
+    let drawY = 0;
+    if (imgRatio > canvasRatio) {
+      drawW = height * imgRatio;
+      drawX = (width - drawW) / 2;
+    } else {
+      drawH = width / imgRatio;
+      drawY = (height - drawH) / 2;
+    }
+    ctx.drawImage(bgImg, drawX, drawY, drawW, drawH);
+  } else {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#1E293B');
+    grad.addColorStop(1, '#0F172A');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  }
+  ctx.filter = 'none';
+
+  if (preset === 'shock-comic') {
+    ctx.save();
+    ctx.globalAlpha = 0.56;
+    drawRadialSpeedBurst(
+      ctx,
+      width * 0.5,
+      height * 0.58,
+      Math.hypot(width, height) * 0.72,
+      20,
+      'rgba(255, 200, 30, 0.78)',
+      'rgba(220, 38, 38, 0.52)',
+    );
+    ctx.restore();
+  } else if (preset === 'vs-debate') {
+    ctx.save();
+    ctx.globalAlpha = 0.62;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(width * 0.54, 0);
+    ctx.lineTo(width * 0.44, height);
+    ctx.lineTo(0, height);
+    ctx.closePath();
+    ctx.fillStyle = '#DC2626';
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(width * 0.54, 0);
+    ctx.lineTo(width, 0);
+    ctx.lineTo(width, height);
+    ctx.lineTo(width * 0.44, height);
+    ctx.closePath();
+    ctx.fillStyle = '#0284C7';
+    ctx.fill();
+
+    ctx.strokeStyle = '#FFE033';
+    ctx.lineWidth = Math.max(8, width * 0.01);
+    ctx.beginPath();
+    ctx.moveTo(width * 0.54, 0);
+    ctx.lineTo(width * 0.46, height * 0.48);
+    ctx.lineTo(width * 0.53, height * 0.52);
+    ctx.lineTo(width * 0.44, height);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const vig = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.56,
+    Math.min(width, height) * 0.25,
+    width * 0.5,
+    height * 0.56,
+    Math.hypot(width, height) * 0.62,
+  );
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, preset === 'clean-bold' ? 'rgba(0,0,0,0.68)' : 'rgba(0,0,0,0.52)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, width, height);
+
+  const rawCastIds =
+    scene.castIds && scene.castIds.length > 0
+      ? scene.castIds
+      : project.selectedCastIds || ['baker', 'messenger'];
+  const castIds = resolveCanonicalCastMarks(project.selectedCastIds, project.scenes, rawCastIds).slice(0, 2);
+  const zoomScale = isVertical ? 1.48 : 1.62;
+  const drawH = Math.round(height * (isVertical ? 0.34 : 0.44) * zoomScale);
+  const paired = resolvePairedListenerAction({
+    speakerPose: scene.pose,
+    speakerExpression: scene.expression,
+    speakerVfx: resolveAutoVfx(scene.pose, scene.expression, scene.vfx),
+    localTime: 0.4,
+    isComedyConflict: true,
+  });
+
+  const rigCenterY = isVertical ? height * 0.99 : height * 1.12;
+  for (let i = 0; i < castIds.length; i++) {
+    const id = castIds[i];
+    const rig = getVillageRig(id);
+    if (!rig) continue;
+    const isSpeaker = scene.speakerId === id || (!scene.speakerId && i === 0);
+    const rigPose = isSpeaker ? mapScenePoseToRigPose(scene.pose) : paired.pose;
+    const rigExpr = isSpeaker ? mapSceneExpressionToRigExpression(scene.expression) : paired.expression;
+    const rigVfx = isSpeaker
+      ? resolveAutoVfx(scene.pose, scene.expression, scene.vfx)
+      : paired.vfx;
+    const flipX = castIds.length >= 2 && i === 1;
+    const rigImg = getRigFrameImage(
+      rig,
+      0.42,
+      isSpeaker ? 'talk_wide' : 'talk_o',
+      isSpeaker,
+      flipX,
+      rigPose,
+      rigExpr,
+      rigVfx,
+    );
+    if (!rigImg) continue;
+    const geom = getRigGeometry(rig);
+    const drawW = drawH * (geom.viewBoxWidth / geom.viewBoxHeight);
+    const cx =
+      castIds.length === 1
+        ? width * 0.5
+        : i === 0
+          ? width * (isVertical ? 0.27 : 0.29)
+          : width * (isVertical ? 0.73 : 0.71);
+    const topY = rigCenterY - drawH * (geom.baselineY / geom.viewBoxHeight);
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.48)';
+    ctx.shadowBlur = Math.round(Math.min(width, height) * 0.03);
+    ctx.drawImage(rigImg, cx - drawW / 2, topY, drawW, drawH);
+    ctx.restore();
+  }
+
+  if (preset === 'shock-comic') {
+    drawThumbImpactStar(
+      ctx,
+      width * 0.5,
+      height * (isVertical ? 0.54 : 0.56),
+      Math.min(width, height) * 0.13,
+      Math.min(width, height) * 0.065,
+      10,
+      '#FFE033',
+      '#DC2626',
+    );
+  } else if (preset === 'vs-debate') {
+    drawThumbImpactStar(
+      ctx,
+      width * 0.5,
+      height * (isVertical ? 0.55 : 0.56),
+      Math.min(width, height) * 0.135,
+      Math.min(width, height) * 0.095,
+      8,
+      '#FFE033',
+      '#09090B',
+    );
+    ctx.save();
+    ctx.font = `900 ${Math.round(Math.min(width, height) * 0.095)}px "Bricolage Grotesque", Impact, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#09090B';
+    ctx.lineWidth = Math.max(8, Math.round(Math.min(width, height) * 0.02));
+    ctx.strokeText('VS', width * 0.5, height * (isVertical ? 0.55 : 0.56));
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('VS', width * 0.5, height * (isVertical ? 0.55 : 0.56));
+    ctx.restore();
+  }
+
+  const topGrad = ctx.createLinearGradient(0, 0, 0, height * 0.36);
+  topGrad.addColorStop(0, 'rgba(0,0,0,0.68)');
+  topGrad.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(0, 0, width, height * 0.36);
+
+  drawThumbHookText(ctx, hookText, width, height, preset, isVertical);
 
   ctx.restore();
 }

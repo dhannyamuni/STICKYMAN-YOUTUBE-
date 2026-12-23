@@ -174,10 +174,68 @@ def main():
     headline = (cfg.get('headline') or '').strip()
     caption = (cfg.get('caption') or '').strip()
     pill_only = bool(cfg.get('pillOnly', False))
+    thumbnail_mode = bool(cfg.get('thumbnail', False))
 
     bg_rgba = tuple(cfg.get('bgRgba', [15 / 255.0, 23 / 255.0, 42 / 255.0, 0.72]))
     border_rgba = (1.0, 1.0, 1.0, 0.16)
     text_rgba = (1.0, 1.0, 1.0, 1.0)
+
+    if thumbnail_mode:
+        # Heavy bold outlined hook text with hard offset drop shadow (zero pill clutter)
+        surface = cairo.cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height)
+        cr = cairo.cairo_create(surface)
+        pangocairo.pango_cairo_layout_path.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cairo.cairo_set_line_join.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        cairo.cairo_stroke_preserve.argtypes = [ctypes.c_void_p]
+        hook = (headline or caption).strip()
+        if hook:
+            max_w = width * (0.88 if vertical else 0.86)
+            pt = round(width * 0.088) if vertical else round(height * 0.105)
+            min_pt = round(width * 0.044) if vertical else round(height * 0.052)
+            layout = pangocairo.pango_cairo_create_layout(cr)
+            pango.pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER)
+            pango.pango_layout_set_width(layout, int(max_w * PANGO_SCALE))
+            encoded = hook.encode('utf-8')
+            pango.pango_layout_set_text(layout, encoded, len(encoded))
+            tw = ctypes.c_int(0)
+            th = ctypes.c_int(0)
+            while pt >= min_pt:
+                fd = pango.pango_font_description_from_string(f'Noto Sans Tamil, DejaVu Sans Ultra-Bold {pt}'.encode('utf-8'))
+                pango.pango_layout_set_font_description(layout, fd)
+                pango.pango_layout_get_pixel_size(layout, ctypes.byref(tw), ctypes.byref(th))
+                pango.pango_font_description_free(fd)
+                if th.value <= height * (0.28 if vertical else 0.34) and tw.value <= max_w:
+                    break
+                pt -= 4
+            tx = (width - max_w) / 2.0
+            ty = height * 0.065 if vertical else height * 0.06
+            stroke_w = max(8.0, pt * 0.24)
+            shadow = max(5.0, pt * 0.1)
+            cairo.cairo_set_line_join(cr, 1)  # CAIRO_LINE_JOIN_ROUND
+
+            # Offset drop shadow
+            cairo.cairo_move_to(cr, tx + shadow, ty + shadow)
+            pangocairo.pango_cairo_layout_path(cr, layout)
+            cairo.cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.92)
+            cairo.cairo_set_line_width(cr, stroke_w)
+            cairo.cairo_stroke_preserve(cr)
+            cairo.cairo_fill(cr)
+
+            # Thick black outline + vivid yellow fill
+            cairo.cairo_move_to(cr, tx, ty)
+            pangocairo.pango_cairo_layout_path(cr, layout)
+            cairo.cairo_set_source_rgba(cr, 0.03, 0.03, 0.04, 1.0)
+            cairo.cairo_set_line_width(cr, stroke_w)
+            cairo.cairo_stroke_preserve(cr)
+            cairo.cairo_set_source_rgba(cr, 1.0, 0.88, 0.2, 1.0)
+            cairo.cairo_fill(cr)
+
+            gobject.g_object_unref(layout)
+        cairo.cairo_surface_write_to_png(surface, out_path.encode('utf-8'))
+        cairo.cairo_destroy(cr)
+        cairo.cairo_surface_destroy(surface)
+        print(json.dumps({'ok': True, 'width': width, 'height': height, 'thumbnail': True}))
+        return
 
     if pill_only:
         surface = cairo.cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height)
