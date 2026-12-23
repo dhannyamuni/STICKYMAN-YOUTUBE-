@@ -63,9 +63,12 @@ function main(): void {
 
   const report = validateSkitDocument(raw, validCharacterIds, { voice, cachedKeys });
 
+  const vfxCount = Array.isArray(partialSkit?.beats)
+    ? partialSkit.beats.reduce((sum, b) => sum + (Array.isArray(b.vfx) ? b.vfx.length : 0), 0)
+    : 0;
   console.log(`\n=== Skit QA Check: ${report.skitId} ===`);
   console.log(`Estimated duration: ${report.estimatedDurationSec}s / max ${report.maxDurationSec}s`);
-  console.log(`Lines needing TTS: ${report.linesNeedingTts.length}`);
+  console.log(`Lines needing TTS: ${report.linesNeedingTts.length} · Comic VFX cues: ${vfxCount}`);
 
   for (const w of report.warnings) {
     console.warn(`[WARN] ${w.code}: ${w.message}`);

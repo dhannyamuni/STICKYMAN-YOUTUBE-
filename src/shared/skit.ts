@@ -1,23 +1,14 @@
+import type { ComicVfxId, StickmanExpression, StickmanPose } from './types.ts';
+
 export type MouthState = 'closed' | 'smile' | 'talk_o' | 'talk_wide';
 
 export type SkitTemplateId = 'exchange' | 'interview' | 'me-vs-me' | 'pov-monologue' | 'text-slam';
 export type SkitCastMark = 'left' | 'center-left' | 'center' | 'center-right' | 'right';
 export type SkitCameraShot = 'wide' | 'two_shot' | 'medium' | 'punch_in' | 'close_up' | 'ots';
 export type SkitTextCueKind = 'slam' | 'label' | 'stamp' | 'counter';
-export type SkitExpression = 'neutral' | 'happy' | 'surprised' | 'focused' | 'concerned';
-export type SkitPose =
-  | 'idle'
-  | 'happy'
-  | 'thinking'
-  | 'shocked'
-  | 'pointing'
-  | 'running'
-  | 'explaining'
-  | 'celebrating'
-  | 'walking'
-  | 'sitting'
-  | 'sad'
-  | 'angry';
+export type SkitExpression = StickmanExpression;
+export type SkitPose = StickmanPose;
+export type SkitVfxId = ComicVfxId;
 export type SkitListenerReaction =
   | 'neutral'
   | 'happy'
@@ -27,7 +18,11 @@ export type SkitListenerReaction =
   | 'nod'
   | 'laugh'
   | 'eyebrow_raise'
-  | 'shrug';
+  | 'shrug'
+  | 'hit_recoil'
+  | 'shocked'
+  | 'cry'
+  | 'angry';
 
 export interface SkitTextCue {
   kind: SkitTextCueKind;
@@ -71,6 +66,7 @@ export interface SkitBeat {
   actingNote?: string;
   expression: SkitExpression;
   pose: SkitPose;
+  vfx?: ComicVfxId[];
   listenerReaction?: SkitListenerReaction;
   camera?: SkitCameraSpec;
   pauseBeforeMs?: number;
@@ -177,6 +173,7 @@ export interface DirectorBeatTimeline {
   };
   speakerPose: SkitPose;
   speakerExpression: SkitExpression;
+  vfx: ComicVfxId[];
   reactions: Record<string, SkitListenerReaction>;
   sfx?: string;
   textCues: ResolvedTextCue[];
@@ -243,6 +240,18 @@ export const VALID_EXPRESSIONS = new Set<SkitExpression>([
   'surprised',
   'focused',
   'concerned',
+  'angry',
+  'sad',
+  'laughing',
+  'crying',
+  'terrified',
+  'smirk',
+  'confused',
+  'blush',
+  'sleepy',
+  'proud',
+  'evil',
+  'dizzy',
 ]);
 
 export const VALID_POSES = new Set<SkitPose>([
@@ -258,6 +267,44 @@ export const VALID_POSES = new Set<SkitPose>([
   'sitting',
   'sad',
   'angry',
+  'dance',
+  'kuthu_dance',
+  'laugh',
+  'facepalm',
+  'shrug',
+  'applause',
+  'fight_stance',
+  'punch',
+  'kick',
+  'slap',
+  'dodge',
+  'hit_recoil',
+  'fall_down',
+  'knockout',
+  'jump',
+  'sneak',
+  'sleep',
+  'bow',
+  'cry',
+  'wave',
+  'call_phone',
+  'sip_tea',
+  'type_work',
+]);
+
+export const VALID_VFX = new Set<ComicVfxId>([
+  'anger_vein',
+  'sweat_drop',
+  'tears',
+  'hearts',
+  'spark',
+  'impact_star',
+  'speed_lines',
+  'dust_puff',
+  'music_notes',
+  'zzz',
+  'question_marks',
+  'stars_orbit',
 ]);
 
 export const VALID_SHOTS = new Set<SkitCameraShot>([
@@ -625,6 +672,22 @@ export function validateSkitDocument(
       }
       if (!VALID_POSES.has(beat.pose)) {
         errors.push({ level: 'error', code: 'BEAT_POSE', message: `${p}.pose "${beat.pose}" is invalid.`, path: `${p}.pose` });
+      }
+      if (beat.vfx !== undefined) {
+        if (!Array.isArray(beat.vfx)) {
+          errors.push({ level: 'error', code: 'BEAT_VFX_INVALID', message: `${p}.vfx must be an array of VFX IDs.`, path: `${p}.vfx` });
+        } else {
+          beat.vfx.forEach((fx, fxIdx) => {
+            if (!VALID_VFX.has(fx)) {
+              errors.push({
+                level: 'error',
+                code: 'BEAT_VFX_INVALID',
+                message: `${p}.vfx[${fxIdx}] "${fx}" is invalid.`,
+                path: `${p}.vfx[${fxIdx}]`,
+              });
+            }
+          });
+        }
       }
 
       if (!beat.line || !beat.line.trim()) {

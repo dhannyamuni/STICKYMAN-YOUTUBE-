@@ -79,8 +79,9 @@ Return STRICT JSON matching this exact shape (no markdown fences, no extra comme
 
 Allowed setting values: coastal_alley, fountain_square, seaside_cliff_road, harbour, cottage_gate, sunset_cliff
 Allowed camera values: wide_establishing, medium_tracking, closeup_prop, sunset_pan
-Allowed pose values: idle, happy, thinking, shocked, pointing, running, explaining, celebrating
-Allowed expression values: neutral, happy, surprised, focused, concerned
+Allowed pose values: idle, walking, sitting, happy, sad, angry, thinking, shocked, pointing, running, explaining, celebrating, dance, kuthu_dance, laugh, facepalm, shrug, applause, fight_stance, punch, kick, slap, dodge, hit_recoil, fall_down, knockout, jump, sneak, sleep, bow, cry, wave, call_phone, sip_tea, type_work
+Allowed expression values: neutral, happy, surprised, focused, concerned, angry, sad, laughing, crying, terrified, smirk, confused, blush, sleepy, proud, evil, dizzy
+Allowed vfx values (optional array): anger_vein, sweat_drop, tears, hearts, spark, impact_star, speed_lines, dust_puff, music_notes, zzz, question_marks, stars_orbit
 Allowed prop values: none, lightbulb, chart, laptop, clock, book, rocket, speech-bubble, gear, coin-stack
 Allowed transition values: cut, fade, slide-left, slide-up, ink-wipe
 Allowed sfxCue values: none, whoosh, pop, chime, typing`;
@@ -527,6 +528,9 @@ export async function generateSkitFromPremise(params: {
   const systemPrompt = `You are a comedy writer creating a validated skit.json (schemaVersion 1) for a ${fallbackSkit.format.aspectRatio} ${fallbackSkit.meta.dialect} (${fallbackSkit.meta.language}) YouTube Short.
 Use the "${templateId}" comedy template structure. Keep each captionText within 2 short lines for HarfBuzz Tamil rendering.
 Allowed characterId values: ${Array.from(validCharacterIds).join(', ')}.
+Pick expressive poses (idle, walking, sitting, happy, sad, angry, thinking, shocked, pointing, running, explaining, celebrating, dance, kuthu_dance, laugh, facepalm, shrug, applause, fight_stance, punch, kick, slap, dodge, hit_recoil, fall_down, knockout, jump, sneak, sleep, bow, cry, wave, call_phone, sip_tea, type_work).
+Pick vivid expressions (neutral, happy, surprised, focused, concerned, angry, sad, laughing, crying, terrified, smirk, confused, blush, sleepy, proud, evil, dizzy).
+Attach matching comic vfx[] arrays automatically for comedy/fights/dances/emotions (anger_vein, sweat_drop, tears, hearts, spark, impact_star, speed_lines, dust_puff, music_notes, zzz, question_marks, stars_orbit). For example, pair slap/punch/kick with impact_star + camera.shake: true and listenerReaction: "hit_recoil".
 Use 9:16 safe areas: overlay.positionY >= 220, overlay.captionY <= 1520, overlay.rightEdgeX <= 920.
 Return STRICT JSON matching the exact schemaVersion 1 shape of the reference template (no markdown fences).`;
 

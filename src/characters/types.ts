@@ -1,18 +1,64 @@
+import type { ComicVfxId } from '../shared/types.ts';
+
 export type MouthShape = 'closed' | 'smile' | 'talk_o' | 'talk_wide';
 
 export type RigActionMode =
   | 'idle'
   | 'walk'
+  | 'run'
+  | 'sit'
+  | 'point'
   | 'talk'
   | 'wave'
   | 'happy'
+  | 'celebrate'
   | 'thinking'
   | 'shocked'
   | 'sad'
   | 'angry'
+  | 'dance'
+  | 'kuthu_dance'
+  | 'laugh'
+  | 'facepalm'
+  | 'shrug'
+  | 'applause'
+  | 'fight_stance'
+  | 'punch'
+  | 'kick'
+  | 'slap'
+  | 'dodge'
+  | 'hit_recoil'
+  | 'fall_down'
+  | 'knockout'
+  | 'jump'
+  | 'sneak'
+  | 'sleep'
+  | 'bow'
+  | 'cry'
+  | 'call_phone'
+  | 'sip_tea'
+  | 'type_work'
   | 'action';
 
-export type RigExpression = 'neutral' | 'happy' | 'focused' | 'raised';
+export type RigExpression =
+  | 'neutral'
+  | 'happy'
+  | 'focused'
+  | 'raised'
+  | 'surprised'
+  | 'concerned'
+  | 'angry'
+  | 'sad'
+  | 'laughing'
+  | 'crying'
+  | 'terrified'
+  | 'smirk'
+  | 'confused'
+  | 'blush'
+  | 'sleepy'
+  | 'proud'
+  | 'evil'
+  | 'dizzy';
 
 export type SvgAttrValue = string | number | undefined | null | false;
 
@@ -27,6 +73,7 @@ export interface RigState {
   mode?: RigActionMode;
   expression?: RigExpression;
   mouth?: MouthShape;
+  vfx?: ComicVfxId[];
   isSpeaking?: boolean;
   flipX?: boolean;
   scale?: number;

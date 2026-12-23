@@ -14,14 +14,66 @@ export type StickmanPose =
   | 'pointing'
   | 'running'
   | 'explaining'
-  | 'celebrating';
+  | 'celebrating'
+  // Energy & Comedy
+  | 'dance'
+  | 'kuthu_dance'
+  | 'laugh'
+  | 'facepalm'
+  | 'shrug'
+  | 'applause'
+  // Action & Fight
+  | 'fight_stance'
+  | 'punch'
+  | 'kick'
+  | 'slap'
+  | 'dodge'
+  | 'hit_recoil'
+  | 'fall_down'
+  | 'knockout'
+  // Daily / Story
+  | 'jump'
+  | 'sneak'
+  | 'sleep'
+  | 'bow'
+  | 'cry'
+  | 'wave'
+  | 'call_phone'
+  | 'sip_tea'
+  | 'type_work';
 
 export type StickmanExpression =
   | 'neutral'
   | 'happy'
   | 'surprised'
   | 'focused'
-  | 'concerned';
+  | 'concerned'
+  | 'angry'
+  | 'sad'
+  | 'laughing'
+  | 'crying'
+  | 'terrified'
+  | 'smirk'
+  | 'confused'
+  | 'blush'
+  | 'sleepy'
+  | 'proud'
+  | 'evil'
+  | 'dizzy';
+
+export type ComicVfxId =
+  | 'anger_vein'
+  | 'sweat_drop'
+  | 'tears'
+  | 'hearts'
+  | 'spark'
+  | 'impact_star'
+  | 'speed_lines'
+  | 'dust_puff'
+  | 'music_notes'
+  | 'zzz'
+  | 'question_marks'
+  | 'stars_orbit';
 
 export type SceneProp =
   | 'none'
@@ -130,6 +182,7 @@ export interface Scene {
   durationSec: number;
   pose: StickmanPose;
   expression: StickmanExpression;
+  vfx?: ComicVfxId[];
   layout?: SceneLayout;
   secondPose?: StickmanPose;
   secondExpression?: StickmanExpression;

@@ -1,5 +1,6 @@
 import type {
   CaptionBackdropStyle,
+  ComicVfxId,
   Project,
   Scene,
   StickmanExpression,
@@ -11,6 +12,7 @@ import { getVillageSetting } from '../shared/village.ts';
 import { estimateWordTimings, sampleWordLipSync } from '../shared/subtitles.ts';
 import { getAnimatedSkeleton, type Skeleton } from './poses.ts';
 import { drawProp } from './props.ts';
+import { computeImpactShake, drawComicVfx, resolveAutoVfx } from './vfx.ts';
 import {
   getRigGeometry,
   getVillageRig,
@@ -113,32 +115,46 @@ function mapMouthStateToRigMouth(state: 0 | 1 | 2, isSpeaking: boolean): MouthSh
   return 'closed';
 }
 
-function mapSceneExpressionToRigExpression(expression?: StickmanExpression): RigExpression {
+export function mapSceneExpressionToRigExpression(expression?: StickmanExpression): RigExpression {
   switch (expression) {
     case 'happy':
-      return 'happy';
-    case 'surprised':
-      return 'raised';
     case 'focused':
+    case 'surprised':
     case 'concerned':
-      return 'focused';
+    case 'angry':
+    case 'sad':
+    case 'laughing':
+    case 'crying':
+    case 'terrified':
+    case 'smirk':
+    case 'confused':
+    case 'blush':
+    case 'sleepy':
+    case 'proud':
+    case 'evil':
+    case 'dizzy':
+      return expression;
     default:
       return 'neutral';
   }
 }
 
-function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
+export function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
   switch (pose) {
     case 'walking':
-    case 'running':
       return 'walk';
-    case 'happy':
+    case 'running':
+      return 'run';
+    case 'sitting':
+      return 'sit';
+    case 'pointing':
+      return 'point';
     case 'celebrating':
+      return 'celebrate';
+    case 'happy':
       return 'happy';
     case 'explaining':
       return 'talk';
-    case 'pointing':
-      return 'wave';
     case 'thinking':
       return 'thinking';
     case 'shocked':
@@ -147,11 +163,33 @@ function mapScenePoseToRigPose(pose?: Scene['pose']): RigActionMode {
       return 'sad';
     case 'angry':
       return 'angry';
-    case 'sitting':
+    case 'dance':
+    case 'kuthu_dance':
+    case 'laugh':
+    case 'facepalm':
+    case 'shrug':
+    case 'applause':
+    case 'fight_stance':
+    case 'punch':
+    case 'kick':
+    case 'slap':
+    case 'dodge':
+    case 'hit_recoil':
+    case 'fall_down':
+    case 'knockout':
+    case 'jump':
+    case 'sneak':
+    case 'sleep':
+    case 'bow':
+    case 'cry':
+    case 'wave':
+    case 'call_phone':
+    case 'sip_tea':
+    case 'type_work':
+      return pose;
     case 'idle':
-      return 'idle';
     default:
-      return 'action';
+      return 'idle';
   }
 }
 
@@ -163,6 +201,7 @@ function buildRigDataUrl(
   flipX: boolean,
   pose: RigActionMode = 'action',
   expression: RigExpression = 'neutral',
+  vfx?: ComicVfxId[],
 ): string {
   const xml = serializeRigSvg(
     rig,
@@ -171,6 +210,7 @@ function buildRigDataUrl(
       mode: pose,
       expression,
       mouth,
+      vfx,
       isSpeaking,
       flipX,
       showShadow: true,
@@ -189,8 +229,9 @@ function makeRigCacheKey(
   isSpeaking: boolean,
   flipX: boolean,
   expression: RigExpression,
+  vfxKey = '',
 ): string {
-  return `${rigId}|${pose}|${flipX ? 1 : 0}|${expression}|${mouth}|${isSpeaking ? 1 : 0}|${qTime.toFixed(3)}`;
+  return `${rigId}|${pose}|${flipX ? 1 : 0}|${expression}|${mouth}|${isSpeaking ? 1 : 0}|${vfxKey}|${qTime.toFixed(3)}`;
 }
 
 function getRigFrameImage(
@@ -201,11 +242,13 @@ function getRigFrameImage(
   flipX: boolean,
   pose: RigActionMode = 'action',
   expression: RigExpression = 'neutral',
+  vfx?: ComicVfxId[],
 ): HTMLImageElement | null {
   if (typeof Image === 'undefined') return null;
   // Deterministic 30fps timestamp matching headless FFmpeg MP4 export
   const qTime = Math.round(timeSec * 30) / 30;
-  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression);
+  const vfxKey = vfx && vfx.length > 0 ? vfx.join(',') : '';
+  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression, vfxKey);
   const existing = rigImageCache.get(key);
   if (existing && existing.complete && existing.naturalWidth > 0) {
     // Refresh LRU order on cache hit
@@ -214,7 +257,7 @@ function getRigFrameImage(
   }
   if (!existing) {
     const img = new Image();
-    img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression);
+    img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression, vfx);
     setRigCacheEntry(key, img);
   }
   // Safe fallback: MUST match rig.id, pose, and flipX; prefer matching expression + mouth to prevent horizontal flicker
@@ -241,10 +284,12 @@ function loadRigFrameImage(
   pose: RigActionMode = 'action',
   expression: RigExpression = 'neutral',
   timeoutMs = 2500,
+  vfx?: ComicVfxId[],
 ): Promise<void> {
   if (typeof Image === 'undefined') return Promise.resolve();
   const qTime = Math.round(timeSec * 30) / 30;
-  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression);
+  const vfxKey = vfx && vfx.length > 0 ? vfx.join(',') : '';
+  const key = makeRigCacheKey(rig.id, pose, qTime, mouth, isSpeaking, flipX, expression, vfxKey);
   const existing = rigImageCache.get(key);
   if (existing && existing.complete && existing.naturalWidth > 0) {
     setRigCacheEntry(key, existing);
@@ -262,7 +307,7 @@ function loadRigFrameImage(
     img.addEventListener('load', () => { clearTimeout(timer); done(); }, { once: true });
     img.addEventListener('error', () => { clearTimeout(timer); done(); }, { once: true });
     if (!existing) {
-      img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression);
+      img.src = buildRigDataUrl(rig, qTime, mouth, isSpeaking, flipX, pose, expression, vfx);
       setRigCacheEntry(key, img);
     }
     if (img.complete) {
@@ -290,12 +335,23 @@ export async function preloadVillageSceneAssets(scene: Scene, localTime = 0): Pr
         const isSpeaker = scene.speakerId === id || (!scene.speakerId && i === 0);
         const flipX = scene.castIds!.length >= 2 && i >= Math.ceil(scene.castIds!.length / 2);
         const rigPose: RigActionMode = isSpeaker ? mapScenePoseToRigPose(scene.pose) : 'idle';
+        const rigVfx = isSpeaker ? resolveAutoVfx(scene.pose, scene.expression, scene.vfx) : undefined;
         const mouthsToWarm: MouthShape[] = isSpeaker
           ? ['closed', 'smile', 'talk_o', 'talk_wide']
           : ['smile'];
         for (const m of mouthsToWarm) {
           rigTasks.push(
-            loadRigFrameImage(rig, localTime, m, isSpeaker && m !== 'smile', flipX, rigPose, isSpeaker ? rigExpr : 'neutral'),
+            loadRigFrameImage(
+              rig,
+              localTime,
+              m,
+              isSpeaker && m !== 'smile',
+              flipX,
+              rigPose,
+              isSpeaker ? rigExpr : 'neutral',
+              2500,
+              rigVfx,
+            ),
           );
         }
       } else {
@@ -330,6 +386,7 @@ export async function ensureSceneAssetsReady(project: Project, timeSec: number):
         const isSpeaker = scene.speakerId === id || (!scene.speakerId && i === 0);
         const flipX = sceneCastIds.length >= 2 && i >= Math.ceil(sceneCastIds.length / 2);
         const rigPose: RigActionMode = isSpeaker ? mapScenePoseToRigPose(scene.pose) : 'idle';
+        const rigVfx = isSpeaker ? resolveAutoVfx(scene.pose, scene.expression, scene.vfx) : undefined;
         const rigMouth = mapMouthStateToRigMouth(mouthInfo.state, isSpeaker && mouthInfo.isSpeaking);
         tasks.push(
           loadRigFrameImage(
@@ -340,6 +397,8 @@ export async function ensureSceneAssetsReady(project: Project, timeSec: number):
             flipX,
             rigPose,
             isSpeaker ? rigExpr : 'neutral',
+            2500,
+            rigVfx,
           ),
         );
       } else {
@@ -504,7 +563,20 @@ function drawFace(
 ): void {
   ctx.save();
   ctx.translate(headX, headY);
-  ctx.rotate(headTilt);
+  // Subtle emotional head tilt layered cleanly onto pose headTilt
+  const exprTilt =
+    expression === 'confused'
+      ? 0.14
+      : expression === 'smirk' || expression === 'proud'
+        ? -0.06
+        : expression === 'sad' || expression === 'crying'
+          ? 0.1
+          : expression === 'sleepy'
+            ? 0.18
+            : expression === 'dizzy'
+              ? Math.sin(globalTime * 7) * 0.12
+              : 0;
+  ctx.rotate(headTilt + exprTilt);
   ctx.strokeStyle = strokeColor;
   ctx.fillStyle = strokeColor;
   ctx.lineWidth = Math.max(1.5, lineWidth * 0.58);
@@ -512,23 +584,82 @@ function drawFace(
 
   // Blink every ~3.4s for 140ms
   const blinkCycle = globalTime % 3.4;
-  const isBlinking = blinkCycle > 3.22 && blinkCycle < 3.36;
+  const isBlinking =
+    expression !== 'dizzy' &&
+    expression !== 'terrified' &&
+    blinkCycle > 3.22 &&
+    blinkCycle < 3.36;
 
   const eyeY = -headR * 0.14;
   const eyeOffsetX = headR * 0.3;
 
+  // Blush rosy cheeks for blush & laughing
+  if (expression === 'blush' || expression === 'laughing') {
+    ctx.save();
+    ctx.fillStyle = expression === 'blush' ? 'rgba(244, 63, 94, 0.45)' : 'rgba(251, 113, 133, 0.28)';
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.ellipse(side * headR * 0.46, headR * 0.12, headR * 0.16, headR * 0.09, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   // Eyes
   for (const side of [-1, 1]) {
     const ex = side * eyeOffsetX;
-    if (isBlinking) {
+    if (expression === 'dizzy') {
+      // Spiral / X comic eyes
+      const r = headR * 0.12;
       ctx.beginPath();
-      ctx.moveTo(ex - headR * 0.11, eyeY);
-      ctx.lineTo(ex + headR * 0.11, eyeY);
+      ctx.moveTo(ex - r, eyeY - r);
+      ctx.lineTo(ex + r, eyeY + r);
+      ctx.moveTo(ex + r, eyeY - r);
+      ctx.lineTo(ex - r, eyeY + r);
       ctx.stroke();
-    } else if (expression === 'surprised') {
+    } else if (expression === 'sleepy' || isBlinking) {
       ctx.beginPath();
-      ctx.arc(ex, eyeY, headR * 0.12, 0, Math.PI * 2);
+      ctx.moveTo(ex - headR * 0.12, eyeY);
+      ctx.quadraticCurveTo(ex, eyeY + (expression === 'sleepy' ? headR * 0.1 : 0), ex + headR * 0.12, eyeY);
       ctx.stroke();
+    } else if (expression === 'laughing') {
+      // Crescent happy squinted eyes
+      ctx.beginPath();
+      ctx.moveTo(ex - headR * 0.12, eyeY + headR * 0.04);
+      ctx.quadraticCurveTo(ex, eyeY - headR * 0.14, ex + headR * 0.12, eyeY + headR * 0.04);
+      ctx.stroke();
+    } else if (expression === 'surprised' || expression === 'terrified') {
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, headR * 0.13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, headR * (expression === 'terrified' ? 0.038 : 0.055), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (expression === 'crying') {
+      ctx.beginPath();
+      ctx.arc(ex, eyeY, headR * 0.095, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.save();
+      ctx.fillStyle = '#E0F2FE';
+      ctx.beginPath();
+      ctx.arc(ex - headR * 0.03, eyeY - headR * 0.03, headR * 0.038, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38BDF8';
+      ctx.beginPath();
+      ctx.ellipse(ex + side * headR * 0.04, eyeY + headR * 0.17, headR * 0.045, headR * 0.08, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (expression === 'angry' || expression === 'evil') {
+      // Narrowed fierce eye
+      ctx.save();
+      ctx.fillStyle = expression === 'evil' ? '#DC2626' : strokeColor;
+      ctx.beginPath();
+      ctx.moveTo(ex - side * headR * 0.12, eyeY - headR * 0.05);
+      ctx.lineTo(ex + side * headR * 0.12, eyeY + headR * 0.04);
+      ctx.lineTo(ex - side * headR * 0.04, eyeY + headR * 0.09);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     } else {
       ctx.beginPath();
       ctx.arc(ex, eyeY, headR * 0.085, 0, Math.PI * 2);
@@ -540,29 +671,64 @@ function drawFace(
     if (expression === 'focused') {
       ctx.moveTo(ex - side * headR * 0.14, eyeY - headR * 0.25);
       ctx.lineTo(ex + side * headR * 0.14, eyeY - headR * 0.17);
-    } else if (expression === 'surprised') {
-      ctx.moveTo(ex - headR * 0.14, eyeY - headR * 0.32);
-      ctx.quadraticCurveTo(ex, eyeY - headR * 0.44, ex + headR * 0.14, eyeY - headR * 0.32);
-    } else if (expression === 'concerned') {
-      ctx.moveTo(ex - side * headR * 0.14, eyeY - headR * 0.19);
-      ctx.lineTo(ex + side * headR * 0.14, eyeY - headR * 0.31);
-    } else if (expression === 'happy') {
+    } else if (expression === 'angry' || expression === 'evil') {
+      ctx.moveTo(ex - side * headR * 0.16, eyeY - headR * 0.31);
+      ctx.lineTo(ex + side * headR * 0.14, eyeY - headR * 0.12);
+    } else if (expression === 'surprised' || expression === 'terrified') {
+      ctx.moveTo(ex - headR * 0.14, eyeY - headR * 0.34);
+      ctx.quadraticCurveTo(ex, eyeY - headR * 0.46, ex + headR * 0.14, eyeY - headR * 0.34);
+    } else if (expression === 'concerned' || expression === 'sad' || expression === 'crying') {
+      ctx.moveTo(ex - side * headR * 0.14, eyeY - headR * 0.18);
+      ctx.lineTo(ex + side * headR * 0.14, eyeY - headR * 0.32);
+    } else if (expression === 'happy' || expression === 'laughing' || expression === 'blush' || expression === 'proud') {
       ctx.moveTo(ex - headR * 0.13, eyeY - headR * 0.26);
-      ctx.quadraticCurveTo(ex, eyeY - headR * 0.35, ex + headR * 0.13, eyeY - headR * 0.26);
+      ctx.quadraticCurveTo(ex, eyeY - headR * 0.36, ex + headR * 0.13, eyeY - headR * 0.26);
+    } else if (expression === 'confused') {
+      if (side === -1) {
+        ctx.moveTo(ex - headR * 0.13, eyeY - headR * 0.18);
+        ctx.lineTo(ex + headR * 0.13, eyeY - headR * 0.24);
+      } else {
+        ctx.moveTo(ex - headR * 0.13, eyeY - headR * 0.34);
+        ctx.quadraticCurveTo(ex, eyeY - headR * 0.44, ex + headR * 0.13, eyeY - headR * 0.28);
+      }
+    } else if (expression === 'smirk') {
+      if (side === 1) {
+        ctx.moveTo(ex - headR * 0.13, eyeY - headR * 0.31);
+        ctx.lineTo(ex + headR * 0.13, eyeY - headR * 0.22);
+      } else {
+        ctx.moveTo(ex - headR * 0.13, eyeY - headR * 0.21);
+        ctx.lineTo(ex + headR * 0.13, eyeY - headR * 0.21);
+      }
+    } else if (expression === 'sleepy') {
+      ctx.moveTo(ex - headR * 0.12, eyeY - headR * 0.18);
+      ctx.lineTo(ex + headR * 0.12, eyeY - headR * 0.18);
     }
     ctx.stroke();
   }
 
-  // 3-state mouth sync (closed / half / open)
+  // 3-state mouth sync (closed / half / open) with rich emotion overrides when idle
   const my = headR * 0.34;
   if (mouthState === 0) {
     ctx.beginPath();
-    if (expression === 'happy') {
+    if (expression === 'happy' || expression === 'proud' || expression === 'blush') {
       ctx.arc(0, my - headR * 0.08, headR * 0.24, Math.PI * 0.18, Math.PI * 0.82);
-    } else if (expression === 'concerned') {
-      ctx.arc(0, my + headR * 0.18, headR * 0.22, Math.PI * 1.18, Math.PI * 1.82);
-    } else if (expression === 'surprised') {
-      ctx.arc(0, my, headR * 0.1, 0, Math.PI * 2);
+    } else if (expression === 'laughing') {
+      ctx.arc(0, my - headR * 0.08, headR * 0.26, 0, Math.PI);
+      ctx.closePath();
+    } else if (expression === 'evil') {
+      ctx.moveTo(-headR * 0.25, my - headR * 0.04);
+      ctx.quadraticCurveTo(0, my + headR * 0.22, headR * 0.25, my - headR * 0.08);
+    } else if (expression === 'smirk') {
+      ctx.moveTo(-headR * 0.16, my + headR * 0.02);
+      ctx.quadraticCurveTo(headR * 0.08, my + headR * 0.08, headR * 0.22, my - headR * 0.08);
+    } else if (expression === 'concerned' || expression === 'sad' || expression === 'angry' || expression === 'crying') {
+      ctx.arc(0, my + headR * 0.2, headR * 0.22, Math.PI * 1.18, Math.PI * 1.82);
+    } else if (expression === 'surprised' || expression === 'terrified') {
+      ctx.arc(0, my, headR * (expression === 'terrified' ? 0.13 : 0.1), 0, Math.PI * 2);
+    } else if (expression === 'dizzy' || expression === 'confused') {
+      ctx.moveTo(-headR * 0.2, my);
+      ctx.quadraticCurveTo(-headR * 0.1, my - headR * 0.08, 0, my);
+      ctx.quadraticCurveTo(headR * 0.1, my + headR * 0.08, headR * 0.2, my);
     } else {
       ctx.moveTo(-headR * 0.2, my);
       ctx.lineTo(headR * 0.2, my);
@@ -1340,6 +1506,10 @@ function drawSceneCanvas(
       camY = Math.cos(globalTime * 37) * minDim * 0.0035;
       break;
   }
+  const activeVfx = resolveAutoVfx(scene.pose, scene.expression, scene.vfx);
+  const impactShake = computeImpactShake(scene.pose, activeVfx, localTime, minDim);
+  camX += impactShake.x;
+  camY += impactShake.y;
   ctx.translate(width / 2 + camX, height / 2 + camY);
   ctx.scale(camScale, camScale);
   ctx.translate(-width / 2, -height / 2);
@@ -1523,6 +1693,28 @@ function drawSceneCanvas(
         stickmanNib = mirror ? { x: cx - nib.x, y: nib.y } : nib;
       }
 
+      if (strokeReveal > 0.85) {
+        const charVfx = speakingNow
+          ? resolveAutoVfx(ch.pose, ch.expression, scene.vfx)
+          : resolveAutoVfx(ch.pose, ch.expression);
+        drawComicVfx({
+          ctx,
+          headX: cx + (mirror ? -skel.head.x : skel.head.x) * charScale,
+          headY: hipY + skel.head.y * charScale,
+          headR: charScale * 0.155,
+          hipX: cx + (mirror ? -skel.hip.x : skel.hip.x) * charScale,
+          hipY: hipY + skel.hip.y * charScale,
+          groundY,
+          scale: charScale,
+          facingLeft: mirror,
+          timeSec: globalTime + i * 0.7,
+          localTime,
+          vfx: charVfx,
+          canvasWidth: width,
+          canvasHeight: height,
+        });
+      }
+
       // Subtle character name label beneath ground line in multi-character scenes
       if (ch.name.trim()) {
         ctx.save();
@@ -1568,6 +1760,25 @@ function drawSceneCanvas(
       lineWidth,
       isWhiteboard,
     );
+
+    if (strokeReveal > 0.85) {
+      drawComicVfx({
+        ctx,
+        headX: charX + skel.head.x * charScale,
+        headY: charHipY + skel.head.y * charScale,
+        headR: charScale * 0.155,
+        hipX: charX + skel.hip.x * charScale,
+        hipY: charHipY + skel.hip.y * charScale,
+        groundY,
+        scale: charScale,
+        facingLeft: false,
+        timeSec: globalTime,
+        localTime,
+        vfx: activeVfx,
+        canvasWidth: width,
+        canvasHeight: height,
+      });
+    }
 
     if (hasProp) {
       ctx.save();
@@ -1849,6 +2060,7 @@ export function renderAnimeStoryboardCard(
           const rigExpr: RigExpression = isSpeaker
             ? mapSceneExpressionToRigExpression(scene.expression)
             : 'neutral';
+          const rigVfx = isSpeaker ? resolveAutoVfx(scene.pose, scene.expression, scene.vfx) : undefined;
           const rigMouth = mapMouthStateToRigMouth(mouthInfo.state, isSpeaker && mouthInfo.isSpeaking);
           const rigImg = getRigFrameImage(
             rig,
@@ -1858,6 +2070,7 @@ export function renderAnimeStoryboardCard(
             flipX,
             rigPose,
             rigExpr,
+            rigVfx,
           );
           if (!rigImg) continue;
           const geom = getRigGeometry(rig);
@@ -2159,6 +2372,25 @@ export function renderAnimeStoryboardCard(
     ctx.fill();
 
     ctx.restore();
+
+    // Draw comic VFX overlay in world space (un-mirrored text glyphs like ?, Z, notes)
+    const fallbackVfx = resolveAutoVfx(poseName, expression, isSpeakingNow ? scene.vfx : undefined);
+    drawComicVfx({
+      ctx,
+      headX: cx + (facingLeft ? -skel.head.x : skel.head.x) * scale,
+      headY: hipY + skel.head.y * scale,
+      headR,
+      hipX: cx + (facingLeft ? -skel.hip.x : skel.hip.x) * scale,
+      hipY: hipY + skel.hip.y * scale,
+      groundY: hipY + scale * 0.5,
+      scale,
+      facingLeft,
+      timeSec: localTime + blinkOffset,
+      localTime,
+      vfx: fallbackVfx,
+      canvasWidth: width,
+      canvasHeight: height,
+    });
   };
 
   if (cast.length >= 2) {

@@ -112,12 +112,42 @@
           "line": { "type": "string", "minLength": 1, "maxLength": 400 },
           "captionText": { "type": "string", "maxLength": 180 },
           "actingNote": { "type": "string", "maxLength": 180 },
-          "expression": { "type": "string", "enum": ["neutral", "happy", "surprised", "focused", "concerned"] },
+          "expression": {
+            "type": "string",
+            "enum": [
+              "neutral", "happy", "surprised", "focused", "concerned",
+              "angry", "sad", "laughing", "crying", "terrified", "smirk",
+              "confused", "blush", "sleepy", "proud", "evil", "dizzy"
+            ]
+          },
           "pose": {
             "type": "string",
-            "enum": ["idle", "happy", "thinking", "shocked", "pointing", "running", "explaining", "celebrating", "walking", "sitting", "sad", "angry"]
+            "enum": [
+              "idle", "happy", "thinking", "shocked", "pointing", "running", "explaining", "celebrating",
+              "walking", "sitting", "sad", "angry",
+              "dance", "kuthu_dance", "laugh", "facepalm", "shrug", "applause",
+              "fight_stance", "punch", "kick", "slap", "dodge", "hit_recoil", "fall_down", "knockout",
+              "jump", "sneak", "sleep", "bow", "cry", "wave", "call_phone", "sip_tea", "type_work"
+            ]
           },
-          "listenerReaction": { "type": "string", "enum": ["neutral", "happy", "surprised", "focused", "concerned", "nod", "laugh", "eyebrow_raise", "shrug"] },
+          "vfx": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "enum": [
+                "anger_vein", "sweat_drop", "tears", "hearts", "spark", "impact_star",
+                "speed_lines", "dust_puff", "music_notes", "zzz", "question_marks", "stars_orbit"
+              ]
+            }
+          },
+          "listenerReaction": {
+            "type": "string",
+            "enum": [
+              "neutral", "happy", "surprised", "focused", "concerned",
+              "nod", "laugh", "eyebrow_raise", "shrug", "hit_recoil", "shocked", "cry", "angry"
+            ]
+          },
           "camera": {
             "type": "object",
             "additionalProperties": false,

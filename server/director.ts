@@ -16,6 +16,7 @@ import {
 } from '../src/shared/skit.ts';
 import { formatSrt, formatVtt } from '../src/shared/subtitles.ts';
 import type { Scene } from '../src/shared/types.ts';
+import { resolveAutoVfx } from '../src/engine/vfx.ts';
 import {
   ASSETS_BACKGROUNDS_DIR,
   OUTPUTS_DIR,
@@ -62,20 +63,33 @@ export function compileSkitTimeline(
     const endMs = audioEndMs + pauseAfterMs;
     cursorMs = endMs;
 
-    const camera = resolveCameraCut(beat, prevShot, i, skit.cast);
+    const rawCamera = resolveCameraCut(beat, prevShot, i, skit.cast);
+    const isImpactBeat = beat.pose === 'slap' || beat.pose === 'punch' || beat.pose === 'kick';
+    const camera = isImpactBeat && !rawCamera.shake ? { ...rawCamera, shake: true } : rawCamera;
     prevShot = camera.shot;
 
-    // Assign listener reactions to every non-speaking cast member
+    // Resolve comic VFX overlays automatically from pose + expression + explicit beat.vfx
+    const vfx = resolveAutoVfx(beat.pose, beat.expression, beat.vfx);
+
+    // Assign listener reactions to every non-speaking cast member (e.g., slap -> hit_recoil)
     const reactions: Record<string, SkitListenerReaction> = {};
     for (const member of skit.cast) {
       if (member.id === beat.speaker) continue;
       reactions[member.id] =
         beat.listenerReaction ||
-        (beat.expression === 'surprised'
-          ? 'surprised'
-          : beat.expression === 'happy'
+        (isImpactBeat
+          ? 'hit_recoil'
+          : beat.pose === 'laugh'
             ? 'laugh'
-            : 'nod');
+            : beat.pose === 'cry' || beat.expression === 'crying'
+              ? 'cry'
+              : beat.expression === 'angry' || beat.expression === 'evil'
+                ? 'shocked'
+                : beat.expression === 'surprised' || beat.expression === 'terrified'
+                  ? 'surprised'
+                  : beat.expression === 'happy' || beat.expression === 'laughing'
+                    ? 'laugh'
+                    : 'nod');
     }
 
     const textCues = resolveTextCueTimings(
@@ -101,6 +115,7 @@ export function compileSkitTimeline(
       camera,
       speakerPose: beat.pose,
       speakerExpression: beat.expression,
+      vfx,
       reactions,
       sfx: beat.sfx,
       textCues,
@@ -114,8 +129,27 @@ export function compileSkitTimeline(
     if (b.camera.shot === 'punch_in') score += 3;
     if (b.camera.shake) score += 2;
     if (b.textCues.some((t) => t.kind === 'slam' || t.kind === 'stamp')) score += 3;
-    if (b.speakerExpression === 'surprised' || b.speakerExpression === 'happy') score += 2;
-    if (b.speakerPose === 'shocked' || b.speakerPose === 'celebrating') score += 2;
+    if (
+      b.speakerExpression === 'surprised' ||
+      b.speakerExpression === 'happy' ||
+      b.speakerExpression === 'angry' ||
+      b.speakerExpression === 'laughing' ||
+      b.speakerExpression === 'terrified'
+    ) {
+      score += 2;
+    }
+    if (
+      b.speakerPose === 'shocked' ||
+      b.speakerPose === 'celebrating' ||
+      b.speakerPose === 'kuthu_dance' ||
+      b.speakerPose === 'punch' ||
+      b.speakerPose === 'kick' ||
+      b.speakerPose === 'slap' ||
+      b.speakerPose === 'knockout'
+    ) {
+      score += 2;
+    }
+    if (b.vfx.includes('impact_star') || b.vfx.includes('stars_orbit')) score += 2;
     return score;
   };
   let peakBeat = beats[0];
@@ -152,12 +186,11 @@ export function buildSubtitlesFromTimeline(skit: SkitDocument, timeline: Directo
     narration: b.captionText,
     headlineOverlay: skit.stage.overlay?.hookBanner || '',
     durationSec: Math.max(0.5, Number(((b.endMs - b.startMs) / 1000).toFixed(3))),
-    pose: b.speakerPose === 'walking' || b.speakerPose === 'sitting' || b.speakerPose === 'sad' || b.speakerPose === 'angry'
-      ? 'explaining'
-      : b.speakerPose,
+    pose: b.speakerPose,
     expression: b.speakerExpression,
+    vfx: b.vfx,
     prop: 'none',
-    camera: 'static',
+    camera: b.camera.shake ? 'shake' : 'static',
     transition: 'cut',
     sfxCue: 'none',
     wordTimings: [],

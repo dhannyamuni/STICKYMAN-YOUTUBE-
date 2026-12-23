@@ -9,6 +9,7 @@ import type {
   SvgNode,
   VillageRigDef,
 } from './types.ts';
+import { buildComicVfxSvgNodes } from '../engine/vfx.ts';
 
 /** Canonical Visual Style Lock shared by all 10 Village Cast characters */
 export const RIG_STYLE = {
@@ -167,6 +168,249 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
     rightArm = { upper: -36 - tense, elbow: -68 };
     leftLeg = { upper: 11, elbow: -3 };
     rightLeg = { upper: -11, elbow: 3 };
+  } else if (mode === 'run') {
+    const w = timeSec * 10.5;
+    const stride = Math.sin(w);
+    bobY = -Math.abs(Math.cos(w)) * 12;
+    walkX = Math.sin(timeSec * 2.2) * 5;
+    torsoTilt = 14 + stride * 2.5;
+    headTilt = -4 - stride * 2;
+    leftLeg = { upper: stride * 44, elbow: Math.max(0, -stride * 42) + 8 };
+    rightLeg = { upper: -stride * 44, elbow: Math.max(0, stride * 42) + 8 };
+    leftArm = { upper: -stride * 40 + 10, elbow: -58 };
+    rightArm = { upper: stride * 40 - 10, elbow: 58 };
+  } else if (mode === 'sit') {
+    bobY = 38;
+    torsoTilt = 2;
+    headTilt = Math.sin(timeSec * 1.6) * 2.5;
+    leftLeg = { upper: -78, elbow: 80 };
+    rightLeg = { upper: -74, elbow: 78 };
+    leftArm = { upper: 26, elbow: 38 };
+    rightArm = { upper: -26, elbow: -38 };
+  } else if (mode === 'point') {
+    const pulse = Math.sin(timeSec * 4.2) * 4;
+    torsoTilt = 3;
+    headTilt = 3.5;
+    rightArm = { upper: -88 + pulse, elbow: -6 };
+    leftArm = { upper: 20, elbow: 12 };
+  } else if (mode === 'celebrate') {
+    const hop = Math.abs(Math.sin(timeSec * 5.6));
+    bobY = -hop * 18;
+    torsoTilt = Math.sin(timeSec * 5.6) * 4;
+    headTilt = Math.cos(timeSec * 5.6) * 4;
+    eyebrowMood = state.expression ?? 'happy';
+    mouth = state.mouth ?? (isTalking ? mouth : 'talk_wide');
+    leftArm = { upper: 148 + hop * 10, elbow: 16 };
+    rightArm = { upper: -148 - hop * 10, elbow: -16 };
+    leftLeg = { upper: 14, elbow: -6 };
+    rightLeg = { upper: -14, elbow: 6 };
+  } else if (mode === 'dance') {
+    const b = timeSec * 6.4;
+    const sway = Math.sin(b);
+    bobY = -Math.abs(sway) * 10;
+    walkX = sway * 8;
+    torsoTilt = sway * 8;
+    headTilt = -sway * 9;
+    eyebrowMood = state.expression ?? 'happy';
+    leftArm = { upper: 112 + Math.sin(b * 2) * 28, elbow: -28 };
+    rightArm = { upper: -62 - Math.sin(b * 2) * 38, elbow: -48 };
+    leftLeg = { upper: 12 + sway * 14, elbow: Math.max(0, sway * 16) };
+    rightLeg = { upper: -12 + sway * 14, elbow: Math.max(0, -sway * 16) };
+  } else if (mode === 'kuthu_dance') {
+    // High-energy Tamil kuthu street bounce
+    const b = timeSec * 9.2;
+    const pop = Math.sin(b);
+    bobY = -Math.abs(Math.cos(b)) * 16 + 6;
+    walkX = pop * 10;
+    torsoTilt = pop * 11;
+    headTilt = pop * 12;
+    eyebrowMood = state.expression ?? 'laughing';
+    mouth = state.mouth ?? (isTalking ? mouth : 'talk_wide');
+    leftArm = { upper: 86 + pop * 48, elbow: -82 };
+    rightArm = { upper: -86 + pop * 48, elbow: 82 };
+    leftLeg = { upper: 20 + Math.max(0, pop) * 18, elbow: Math.max(0, pop) * -28 };
+    rightLeg = { upper: -20 - Math.max(0, -pop) * 18, elbow: Math.max(0, -pop) * 28 };
+  } else if (mode === 'laugh') {
+    const shake = Math.sin(timeSec * 18);
+    bobY = shake * 4;
+    torsoTilt = -12 + shake * 2.5;
+    headTilt = -16 + shake * 4;
+    eyebrowMood = state.expression ?? 'laughing';
+    mouth = state.mouth ?? 'talk_wide';
+    leftArm = { upper: 36, elbow: 78 };
+    rightArm = { upper: -36, elbow: -78 };
+  } else if (mode === 'facepalm') {
+    bobY = 3;
+    torsoTilt = 4;
+    headTilt = 12 + Math.sin(timeSec * 2.4) * 3;
+    eyebrowMood = state.expression ?? 'concerned';
+    rightArm = { upper: -112, elbow: -92 };
+    leftArm = { upper: 14, elbow: 8 };
+  } else if (mode === 'shrug') {
+    const lift = Math.sin(timeSec * 3.8) * 3;
+    bobY = -Math.abs(lift);
+    headTilt = 9 + Math.sin(timeSec * 1.9) * 3;
+    eyebrowMood = state.expression ?? 'confused';
+    leftArm = { upper: 68, elbow: 54 };
+    rightArm = { upper: -68, elbow: -54 };
+  } else if (mode === 'applause') {
+    const clap = Math.abs(Math.sin(timeSec * 10.5)) * 18;
+    bobY = -Math.abs(Math.sin(timeSec * 5.25)) * 4;
+    eyebrowMood = state.expression ?? 'happy';
+    leftArm = { upper: 36 + clap * 0.4, elbow: -82 - clap };
+    rightArm = { upper: -36 - clap * 0.4, elbow: 82 + clap };
+  } else if (mode === 'fight_stance') {
+    const bob = Math.sin(timeSec * 6.5) * 5;
+    bobY = 12 + bob;
+    torsoTilt = 10;
+    headTilt = -4;
+    eyebrowMood = state.expression ?? 'angry';
+    leftArm = { upper: -54, elbow: -92 };
+    rightArm = { upper: -84, elbow: -82 };
+    leftLeg = { upper: 26, elbow: -26 };
+    rightLeg = { upper: -28, elbow: 26 };
+  } else if (mode === 'punch') {
+    const cycle = (timeSec * 2.2) % 1;
+    const strike = cycle < 0.25 ? 1 - Math.pow(1 - cycle / 0.25, 3) : 1 - (cycle - 0.25) * 0.4;
+    bobY = 8;
+    torsoTilt = 12 + strike * 10;
+    headTilt = -6;
+    eyebrowMood = state.expression ?? 'angry';
+    leftArm = { upper: -38, elbow: -86 };
+    rightArm = { upper: -82 - strike * 16, elbow: -42 + strike * 40 };
+    leftLeg = { upper: 28, elbow: -20 };
+    rightLeg = { upper: -32, elbow: 18 };
+  } else if (mode === 'kick') {
+    const cycle = (timeSec * 1.9) % 1;
+    const snap = cycle < 0.28 ? 1 - Math.pow(1 - cycle / 0.28, 3) : 1 - (cycle - 0.28) * 0.4;
+    bobY = -2;
+    torsoTilt = -16 * snap;
+    headTilt = 8;
+    eyebrowMood = state.expression ?? 'angry';
+    leftArm = { upper: 48, elbow: 18 };
+    rightArm = { upper: -72, elbow: -28 };
+    leftLeg = { upper: 4, elbow: 0 };
+    rightLeg = { upper: -84 * snap - 12, elbow: 12 * (1 - snap) };
+  } else if (mode === 'slap') {
+    const cycle = (timeSec * 2.3) % 1;
+    const swing = cycle < 0.22 ? cycle / 0.22 : Math.max(0.25, 1 - (cycle - 0.22));
+    bobY = 4;
+    torsoTilt = 10 * swing;
+    headTilt = 4;
+    eyebrowMood = state.expression ?? 'angry';
+    rightArm = { upper: -102 + swing * 22, elbow: -22 + swing * 22 };
+    leftArm = { upper: 26, elbow: 12 };
+  } else if (mode === 'dodge') {
+    const duck = Math.abs(Math.sin(timeSec * 5.0)) * 6;
+    bobY = 14 + duck;
+    torsoTilt = -28;
+    headTilt = -18;
+    eyebrowMood = state.expression ?? 'terrified';
+    leftArm = { upper: 42, elbow: 58 };
+    rightArm = { upper: -84, elbow: -54 };
+    leftLeg = { upper: 24, elbow: -22 };
+    rightLeg = { upper: -18, elbow: 20 };
+  } else if (mode === 'hit_recoil') {
+    const wobble = Math.sin(timeSec * 16) * 5;
+    bobY = 6;
+    torsoTilt = -24 + wobble * 0.4;
+    headTilt = -26 + wobble;
+    eyebrowMood = state.expression ?? 'dizzy';
+    mouth = state.mouth ?? 'talk_o';
+    leftArm = { upper: 112, elbow: -32 };
+    rightArm = { upper: -134, elbow: 24 };
+    leftLeg = { upper: 16, elbow: -12 };
+    rightLeg = { upper: -20, elbow: 14 };
+  } else if (mode === 'fall_down') {
+    bobY = 58;
+    torsoTilt = -58;
+    headTilt = -24;
+    eyebrowMood = state.expression ?? 'terrified';
+    leftArm = { upper: 138, elbow: -24 };
+    rightArm = { upper: -112, elbow: 36 };
+    leftLeg = { upper: -42, elbow: 32 };
+    rightLeg = { upper: -28, elbow: 18 };
+  } else if (mode === 'knockout') {
+    bobY = 78;
+    torsoTilt = -86;
+    headTilt = -14;
+    eyebrowMood = state.expression ?? 'dizzy';
+    mouth = state.mouth ?? 'talk_o';
+    leftArm = { upper: 152, elbow: -18 };
+    rightArm = { upper: -28, elbow: 18 };
+    leftLeg = { upper: -6, elbow: 8 };
+    rightLeg = { upper: 8, elbow: -10 };
+  } else if (mode === 'jump') {
+    const air = Math.max(0, Math.sin(timeSec * 4.2));
+    bobY = -air * 44;
+    torsoTilt = -2;
+    headTilt = -4;
+    eyebrowMood = state.expression ?? 'happy';
+    leftArm = { upper: 138, elbow: 16 };
+    rightArm = { upper: -138, elbow: -16 };
+    leftLeg = { upper: 18 * air, elbow: -36 * air };
+    rightLeg = { upper: -18 * air, elbow: 36 * air };
+  } else if (mode === 'sneak') {
+    const w = timeSec * 3.4;
+    const stride = Math.sin(w);
+    bobY = 18 - Math.abs(Math.cos(w)) * 5;
+    torsoTilt = 16;
+    headTilt = 8;
+    eyebrowMood = state.expression ?? 'focused';
+    leftLeg = { upper: stride * 20 + 14, elbow: -24 };
+    rightLeg = { upper: -stride * 20 - 14, elbow: 24 };
+    leftArm = { upper: -48, elbow: -52 };
+    rightArm = { upper: -72, elbow: -48 };
+  } else if (mode === 'sleep') {
+    bobY = 38 + Math.sin(timeSec * 1.15) * 2.2;
+    torsoTilt = 14;
+    headTilt = 26 + Math.sin(timeSec * 1.15) * 4;
+    eyebrowMood = state.expression ?? 'sleepy';
+    mouth = state.mouth ?? 'closed';
+    leftArm = { upper: 26, elbow: 38 };
+    rightArm = { upper: -26, elbow: -38 };
+    leftLeg = { upper: -78, elbow: 80 };
+    rightLeg = { upper: -74, elbow: 78 };
+  } else if (mode === 'bow') {
+    const dip = Math.sin(timeSec * 1.8) * 3;
+    bobY = 6 + Math.abs(dip) * 0.5;
+    torsoTilt = 46 + dip;
+    headTilt = 22;
+    eyebrowMood = state.expression ?? 'proud';
+    leftArm = { upper: 18, elbow: 14 };
+    rightArm = { upper: -18, elbow: -14 };
+  } else if (mode === 'cry') {
+    const sob = Math.sin(timeSec * 11) * 2.4;
+    bobY = 6 + sob;
+    torsoTilt = 8;
+    headTilt = 14 + Math.sin(timeSec * 5.5) * 3;
+    eyebrowMood = state.expression ?? 'crying';
+    mouth = state.mouth ?? 'talk_o';
+    leftArm = { upper: 108, elbow: 96 };
+    rightArm = { upper: -108, elbow: -96 };
+  } else if (mode === 'call_phone') {
+    bobY = breath * 1.5;
+    headTilt = 7 + Math.sin(timeSec * 2.2) * 2;
+    eyebrowMood = state.expression ?? 'happy';
+    rightArm = { upper: -88, elbow: -106 };
+    leftArm = { upper: 18, elbow: 12 };
+  } else if (mode === 'sip_tea') {
+    const sip = (Math.sin(timeSec * 2.4) * 0.5 + 0.5);
+    bobY = breath * 1.4;
+    headTilt = -4 - sip * 8;
+    eyebrowMood = state.expression ?? 'happy';
+    rightArm = { upper: -74 - sip * 14, elbow: -92 - sip * 16 };
+    leftArm = { upper: 18, elbow: 12 };
+  } else if (mode === 'type_work') {
+    const typ = Math.sin(timeSec * 22) * 6;
+    bobY = 30;
+    torsoTilt = 12;
+    headTilt = 16;
+    eyebrowMood = state.expression ?? 'focused';
+    leftLeg = { upper: -78, elbow: 80 };
+    rightLeg = { upper: -74, elbow: 78 };
+    leftArm = { upper: -46, elbow: -48 + typ };
+    rightArm = { upper: -46, elbow: -48 - typ };
   }
 
   let pose: RigPose = {
@@ -191,7 +435,22 @@ function getBasePose(def: VillageRigDef, timeSec: number, state: RigState): RigP
   }
 
   // Deterministic subtle forearm talk gestures when speaking over idle/walk (skip 'action' so held props never jitter)
-  if (isTalking && mode !== 'talk' && mode !== 'happy' && mode !== 'action' && mode !== 'thinking' && mode !== 'shocked') {
+  const skipTalkArms =
+    mode === 'talk' ||
+    mode === 'happy' ||
+    mode === 'action' ||
+    mode === 'thinking' ||
+    mode === 'shocked' ||
+    mode === 'punch' ||
+    mode === 'kick' ||
+    mode === 'slap' ||
+    mode === 'facepalm' ||
+    mode === 'call_phone' ||
+    mode === 'sip_tea' ||
+    mode === 'type_work' ||
+    mode === 'sleep' ||
+    mode === 'knockout';
+  if (isTalking && !skipTalkArms) {
     const tg = Math.sin(timeSec * 7.8) * 6;
     pose = {
       ...pose,
@@ -298,59 +557,156 @@ function buildEyesNodes(
   const dx = headR * 0.28;
   const nodes: SvgNode[] = [];
   const browColor = eyebrowColor || RIG_STYLE.ink;
+  const eyeStroke = Math.max(2.0, sw * 0.52);
+
+  // Blush rosy cheeks for blush / happy / laughing
+  if (mood === 'blush' || mood === 'laughing') {
+    for (const side of [-1, 1]) {
+      nodes.push({
+        tag: 'ellipse',
+        attrs: {
+          cx: side * headR * 0.44,
+          cy: headR * 0.14,
+          rx: headR * 0.14,
+          ry: headR * 0.08,
+          fill: mood === 'blush' ? '#F43F5E' : '#FB7185',
+          opacity: mood === 'blush' ? 0.52 : 0.3,
+        },
+      });
+    }
+  }
 
   for (const side of [-1, 1]) {
     const ex = side * dx;
-    if (isBlinking) {
+    if (mood === 'dizzy') {
+      // X eyes for dizzy / knockout
+      const er = headR * 0.11;
       nodes.push({
-        tag: 'rect',
+        tag: 'path',
         attrs: {
-          x: ex - headR * 0.12,
-          y: eyeY - 1.5,
-          width: headR * 0.24,
-          height: 3.4,
-          rx: 1.7,
-          fill: RIG_STYLE.ink,
+          d: `M ${ex - er} ${eyeY - er} L ${ex + er} ${eyeY + er} M ${ex + er} ${eyeY - er} L ${ex - er} ${eyeY + er}`,
+          stroke: RIG_STYLE.ink,
+          'stroke-width': eyeStroke,
+          'stroke-linecap': 'round',
         },
       });
-    } else {
+    } else if (mood === 'sleepy' || isBlinking) {
+      nodes.push({
+        tag: 'path',
+        attrs: {
+          d: `M ${ex - headR * 0.12} ${eyeY} Q ${ex} ${eyeY + (mood === 'sleepy' ? 5 : 0)} ${ex + headR * 0.12} ${eyeY}`,
+          stroke: RIG_STYLE.ink,
+          'stroke-width': eyeStroke,
+          'stroke-linecap': 'round',
+          fill: 'none',
+        },
+      });
+    } else if (mood === 'laughing' || mood === 'happy' || mood === 'proud') {
+      if (mood === 'laughing') {
+        nodes.push({
+          tag: 'path',
+          attrs: {
+            d: `M ${ex - headR * 0.13} ${eyeY + 3} Q ${ex} ${eyeY - 8} ${ex + headR * 0.13} ${eyeY + 3}`,
+            stroke: RIG_STYLE.ink,
+            'stroke-width': eyeStroke,
+            'stroke-linecap': 'round',
+            fill: 'none',
+          },
+        });
+      } else {
+        nodes.push({
+          tag: 'circle',
+          attrs: { cx: ex, cy: eyeY, r: Math.max(2.6, headR * 0.095), fill: RIG_STYLE.ink },
+        });
+        nodes.push({
+          tag: 'circle',
+          attrs: { cx: ex - 1, cy: eyeY - 1, r: Math.max(0.9, headR * 0.03), fill: '#ffffff', opacity: 0.85 },
+        });
+      }
+    } else if (mood === 'surprised' || mood === 'terrified' || mood === 'raised') {
       nodes.push({
         tag: 'circle',
         attrs: {
           cx: ex,
           cy: eyeY,
-          r: Math.max(2.6, headR * 0.095),
-          fill: RIG_STYLE.ink,
+          r: Math.max(3.6, headR * 0.13),
+          fill: '#ffffff',
+          stroke: RIG_STYLE.ink,
+          'stroke-width': eyeStroke * 0.85,
         },
       });
       nodes.push({
         tag: 'circle',
         attrs: {
-          cx: ex - 1,
-          cy: eyeY - 1,
-          r: Math.max(0.8, headR * 0.025),
-          fill: '#ffffff',
-          opacity: 0.75,
+          cx: ex,
+          cy: eyeY,
+          r: Math.max(1.8, headR * (mood === 'terrified' ? 0.04 : 0.06)),
+          fill: RIG_STYLE.ink,
         },
+      });
+    } else if (mood === 'crying') {
+      nodes.push({
+        tag: 'circle',
+        attrs: { cx: ex, cy: eyeY, r: Math.max(2.8, headR * 0.1), fill: RIG_STYLE.ink },
+      });
+      nodes.push({
+        tag: 'circle',
+        attrs: { cx: ex - 1.5, cy: eyeY - 1.5, r: Math.max(1.4, headR * 0.042), fill: '#e0f2fe' },
+      });
+      nodes.push({
+        tag: 'ellipse',
+        attrs: { cx: ex + side * 2, cy: eyeY + headR * 0.18, rx: headR * 0.045, ry: headR * 0.08, fill: '#38bdf8' },
+      });
+    } else if (mood === 'angry' || mood === 'evil') {
+      // Narrowed fierce eye with bright glint
+      nodes.push({
+        tag: 'path',
+        attrs: {
+          d: `M ${ex - side * headR * 0.12} ${eyeY - 2} L ${ex + side * headR * 0.12} ${eyeY + 3} Q ${ex} ${eyeY + 7} ${ex - side * headR * 0.12} ${eyeY - 2} Z`,
+          fill: mood === 'evil' ? '#dc2626' : RIG_STYLE.ink,
+        },
+      });
+    } else {
+      nodes.push({
+        tag: 'circle',
+        attrs: { cx: ex, cy: eyeY, r: Math.max(2.6, headR * 0.095), fill: RIG_STYLE.ink },
+      });
+      nodes.push({
+        tag: 'circle',
+        attrs: { cx: ex - 1, cy: eyeY - 1, r: Math.max(0.8, headR * 0.025), fill: '#ffffff', opacity: 0.75 },
       });
     }
 
     if (mood !== 'neutral' || eyebrowColor) {
       const browY = eyeY - headR * 0.28;
       let d = `M ${ex - headR * 0.14} ${browY} Q ${ex} ${browY - 2} ${ex + headR * 0.14} ${browY}`;
-      if (mood === 'happy') {
-        d = `M ${ex - headR * 0.12} ${browY} Q ${ex} ${browY - 4} ${ex + headR * 0.12} ${browY}`;
+      if (mood === 'happy' || mood === 'laughing' || mood === 'blush' || mood === 'proud') {
+        d = `M ${ex - headR * 0.13} ${browY - 1} Q ${ex} ${browY - 6} ${ex + headR * 0.13} ${browY - 1}`;
       } else if (mood === 'focused') {
         d = `M ${ex - side * headR * 0.13} ${browY - 1} L ${ex + side * headR * 0.13} ${browY + 3}`;
-      } else if (mood === 'raised') {
-        d = `M ${ex - headR * 0.13} ${browY - 3} Q ${ex} ${browY - 9} ${ex + headR * 0.13} ${browY - 3}`;
+      } else if (mood === 'angry' || mood === 'evil') {
+        d = `M ${ex - side * headR * 0.15} ${browY - 4} L ${ex + side * headR * 0.14} ${browY + 6}`;
+      } else if (mood === 'sad' || mood === 'crying' || mood === 'concerned') {
+        d = `M ${ex - side * headR * 0.14} ${browY + 4} L ${ex + side * headR * 0.14} ${browY - 4}`;
+      } else if (mood === 'confused') {
+        d = side === -1
+          ? `M ${ex - headR * 0.14} ${browY + 2} L ${ex + headR * 0.14} ${browY - 2}`
+          : `M ${ex - headR * 0.14} ${browY - 7} Q ${ex} ${browY - 12} ${ex + headR * 0.14} ${browY - 4}`;
+      } else if (mood === 'smirk') {
+        d = side === 1
+          ? `M ${ex - headR * 0.13} ${browY - 5} L ${ex + headR * 0.13} ${browY - 1}`
+          : `M ${ex - headR * 0.13} ${browY + 1} L ${ex + headR * 0.13} ${browY + 1}`;
+      } else if (mood === 'raised' || mood === 'surprised' || mood === 'terrified') {
+        d = `M ${ex - headR * 0.13} ${browY - 4} Q ${ex} ${browY - 11} ${ex + headR * 0.13} ${browY - 4}`;
+      } else if (mood === 'sleepy') {
+        d = `M ${ex - headR * 0.12} ${browY + 2} L ${ex + headR * 0.12} ${browY + 2}`;
       }
       nodes.push({
         tag: 'path',
         attrs: {
           d,
           stroke: browColor,
-          'stroke-width': Math.max(eyebrowColor ? 3.2 : 1.8, sw * (eyebrowColor ? 0.68 : 0.45)),
+          'stroke-width': Math.max(eyebrowColor ? 3.2 : 1.9, sw * (eyebrowColor ? 0.68 : 0.46)),
           'stroke-linecap': 'round',
           fill: 'none',
         },
@@ -636,6 +992,9 @@ export function buildRigSvgNode(
     }),
     torsoGroup,
     ...(layers.frontProp || []),
+    ...(state.vfx && state.vfx.length > 0
+      ? buildComicVfxSvgNodes(state.vfx, geom.cx, headCenterY, geom.headR, timeSec)
+      : []),
   ];
 
   return {
